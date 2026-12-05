@@ -248,3 +248,27 @@ class RunOut(BaseModel):
     finished_at: str | None
     duration_ms: int | None
     trigger_type: str
+
+
+class ScheduleJobOut(BaseModel):
+    id: int
+    wave: str
+    account_id: int
+    display_name: str
+    slot_index: int | None
+    scheduled_at: str
+    status: str
+    run_id: int | None
+    result_status: str | None
+    result_error_type: str | None
+
+
+class SchedulerStatusOut(BaseModel):
+    running: bool
+    timezone: str
+    date: str
+    next_run_at: str | None
+    pending_notifications: int
+    status_counts: dict[str, int]
+    jobs: list[ScheduleJobOut]
+    last_error: str

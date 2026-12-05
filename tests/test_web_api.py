@@ -71,6 +71,8 @@ def test_signin_page_does_not_contain_admin_notification_markup(client: TestClie
     assert "SMTP 与管理员通知" in admin_response.text
     assert "notificationForm" in admin_response.text
     assert "userForm" in admin_response.text
+    assert "自动调度状态" in admin_response.text
+    assert "schedulerRows" in admin_response.text
 
 
 def test_create_account_encrypts_credentials_and_never_echoes(client: TestClient, tmp_path: Path):
@@ -320,6 +322,38 @@ def test_patch_credentials_requires_explicit_confirmation(client: TestClient, tm
     assert after[0] == before[0]
     assert after[1].startswith("enc:v1:")
     assert "os-secret" not in confirmed.text
+
+
+def test_manual_digest_endpoint_uses_quiet_hours_queue(client: TestClient, monkeypatch):
+    csrf = login(client)
+    calls = []
+
+    def fake_digest(*args, **kwargs):
+        calls.append((args, kwargs))
+        return "queued"
+
+    monkeypatch.setattr("mhy_web.main.send_admin_daily_digest", fake_digest)
+    response = client.post("/api/settings/notifications/digest", json={}, headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 200
+    assert response.json()["status"] == "queued"
+    assert calls and calls[0][1]["not_before"]
+
+
+def test_scheduler_status_is_admin_only_and_reports_shape(client: TestClient):
+    admin_csrf = login(client)
+    response = client.get("/api/admin/scheduler")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["timezone"] == "Asia/Shanghai"
+    assert "running" in body
+    assert "pending_notifications" in body
+    assert "jobs" in body
+    assert "status_counts" in body
+
+    create_user(client, admin_csrf)
+    logout(client, admin_csrf)
+    login(client, "friend", "user-password-1")
+    assert client.get("/api/admin/scheduler").status_code == 403
 
 
 def test_notification_events_are_admin_only(client: TestClient):

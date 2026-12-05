@@ -19,7 +19,7 @@ import config as legacy_config
 
 from .db import connect, init_db
 from .legacy_entry import RESULT_PREFIX
-from .notifier import event_from_account_row, route_event_notification, send_admin_daily_digest
+from .notifier import event_from_account_row, notification_not_before, route_event_notification, send_admin_daily_digest
 from .repository import (
     decrypt_account_credentials,
     finish_run_record,
@@ -150,6 +150,8 @@ class RunnerManager:
             account = get_account_row(conn, account_id)
             if not account:
                 raise ValueError("账号不存在")
+            run_row = conn.execute("SELECT trigger_type FROM run_records WHERE id = ?", (run_id,)).fetchone()
+            trigger_type = run_row["trigger_type"] if run_row else "manual"
             credentials = decrypt_account_credentials(self.box, account)
             plaintext_secrets = [
                 credentials["cn_cookie"],
@@ -207,7 +209,7 @@ class RunnerManager:
             )
             update_account_run_state(conn, account_id, status, error_type)
 
-            if status in {"failed", "captcha", "success"}:
+            if trigger_type == "manual" and status in {"failed", "partial", "captcha", "success"}:
                 settings_row = get_notification_settings_row(conn)
                 event_type = "success" if status == "success" else ("captcha" if status == "captcha" else ("credential_expired" if error_type == "credential_expired" else "failure"))
                 event = event_from_account_row(
@@ -216,6 +218,7 @@ class RunnerManager:
                     module="legacy_signin",
                     message=safe_message or ("签到成功。" if status == "success" else "签到失败，需要手动处理。"),
                 )
+                not_before = notification_not_before(timezone_name=self.settings.schedule_timezone)
                 route_event_notification(
                     conn,
                     self.box,
@@ -223,8 +226,15 @@ class RunnerManager:
                     settings=settings_row,
                     event=event,
                     env_smtp_password=self.settings.smtp_password,
+                    not_before=not_before,
                 )
-                send_admin_daily_digest(conn, self.box, settings=settings_row, env_smtp_password=self.settings.smtp_password)
+                send_admin_daily_digest(
+                    conn,
+                    self.box,
+                    settings=settings_row,
+                    env_smtp_password=self.settings.smtp_password,
+                    not_before=not_before,
+                )
             conn.commit()
         except Exception as exc:
             duration_ms = int((time.monotonic() - started) * 1000)

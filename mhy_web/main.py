@@ -19,7 +19,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from .auth import clear_session, client_ip, establish_session, require_admin, require_auth, require_csrf
 from .db import connect, init_db, utcnow
-from .notifier import send_admin_daily_digest, send_email, smtp_password_for_settings
+from .notifier import notification_not_before, send_admin_daily_digest, send_email, smtp_password_for_settings
 from .users import authenticate_user, create_user, ensure_bootstrap_admin, list_users, update_user
 from .repository import (
     add_audit_log,
@@ -39,6 +39,7 @@ from .repository import (
 )
 from .qr_login import complete_cookies, create_qr, format_cookie, new_device_id, query_qr
 from .runner import RunnerManager
+from .scheduler import SigninScheduler
 from .schemas import (
     AccountCreateIn,
     AccountOut,
@@ -55,6 +56,7 @@ from .schemas import (
     QrLoginCreateOut,
     QrLoginStatusOut,
     RunOut,
+    SchedulerStatusOut,
     WebUserCreateIn,
     WebUserOut,
     default_device_config,
@@ -96,8 +98,12 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        yield
-        _app.state.runner.shutdown()
+        _app.state.scheduler.start()
+        try:
+            yield
+        finally:
+            _app.state.scheduler.stop()
+            _app.state.runner.shutdown()
 
     app = FastAPI(title="MihoyoBBSTools Community", version="0.1.0", lifespan=lifespan)
     app.add_middleware(
@@ -111,6 +117,13 @@ def create_app(
     app.state.database_path = db_path
     app.state.secret_box = box
     app.state.runner = RunnerManager(db_path, settings, box)
+    app.state.scheduler = SigninScheduler(
+        db_path,
+        box,
+        app.state.runner,
+        smtp_password=settings.smtp_password,
+        timezone_name=settings.schedule_timezone,
+    )
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -437,6 +450,10 @@ def create_app(
         buf = io.BytesIO(); segno.make(row["qr_url"]).save(buf, kind="png", scale=6, border=2)
         return Response(content=buf.getvalue(), media_type="image/png")
 
+    @app.get("/api/admin/scheduler", response_model=SchedulerStatusOut)
+    def api_scheduler_status(actor: str = Depends(require_admin)) -> SchedulerStatusOut:
+        return SchedulerStatusOut(**app.state.scheduler.status())
+
     @app.get("/api/admin/notification-events", response_model=list[NotificationEventOut])
     def api_list_notification_events(
         limit: int = 50,
@@ -571,7 +588,15 @@ def create_app(
         _: None = Depends(require_csrf),
     ) -> dict[str, str]:
         row = get_notification_settings_row(conn)
-        return {"status": send_admin_daily_digest(conn, box, settings=row, env_smtp_password=settings.smtp_password)}
+        return {
+            "status": send_admin_daily_digest(
+                conn,
+                box,
+                settings=row,
+                env_smtp_password=settings.smtp_password,
+                not_before=notification_not_before(timezone_name=settings.schedule_timezone),
+            )
+        }
 
     @app.post("/api/settings/notifications/test")
     def api_test_notification(

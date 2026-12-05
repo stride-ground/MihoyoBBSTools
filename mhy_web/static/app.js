@@ -76,7 +76,7 @@ async function loadCurrentView() {
   const tasks = [];
   if (hasSigninUi()) tasks.push(loadAccounts());
   if (hasAdminUi() && isAdminPage && currentRole === 'admin') {
-    tasks.push(loadNotificationSettings(), loadUsers(), loadNotificationEvents(), loadAuditLogs());
+    tasks.push(loadNotificationSettings(), loadUsers(), loadNotificationEvents(), loadAuditLogs(), loadSchedulerStatus());
   }
   await Promise.all(tasks);
 }
@@ -351,6 +351,40 @@ async function loadAuditLogs() {
   </tr>`).join('');
 }
 
+async function loadSchedulerStatus() {
+  if (!$('schedulerRows')) return;
+  const data = await api('/api/admin/scheduler');
+  const statusText = {
+    pending: '待执行', queued: '执行中', succeeded: '成功', failed_final: '最终失败',
+    retry_scheduled: '已安排重试', skipped: '已跳过',
+  };
+  const waveText = {first: '第一波', retry: '重试'};
+  $('schedulerSummary').innerHTML = [
+    `<span class="badge ${data.running ? 'ok' : 'err'}">${data.running ? '调度器运行中' : '调度器未运行'}</span>`,
+    `<span class="badge off">时区 ${escapeHtml(data.timezone)}</span>`,
+    `<span class="badge off">待发邮件 ${escapeHtml(data.pending_notifications)}</span>`,
+    data.next_run_at ? `<span class="badge warn">下次 ${escapeHtml(data.next_run_at)}</span>` : '<span class="badge off">今日无待执行</span>',
+    data.last_error ? `<span class="badge err">错误 ${escapeHtml(data.last_error)}</span>` : '',
+  ].join('');
+  const rows = data.jobs || [];
+  if (!rows.length) {
+    $('schedulerRows').innerHTML = '<tr><td colspan="5">今日还没有调度任务；服务会在窗口前自动规划。</td></tr>';
+    return;
+  }
+  $('schedulerRows').innerHTML = rows.map((row) => {
+    const state = statusText[row.status] || row.status;
+    const cls = row.status === 'succeeded' ? 'ok' : row.status === 'failed_final' || row.status === 'skipped' ? 'err' : row.status === 'retry_scheduled' ? 'warn' : 'off';
+    const result = [row.result_status, row.result_error_type].filter(Boolean).join(' / ');
+    return `<tr>
+      <td>${escapeHtml(waveText[row.wave] || row.wave)}</td>
+      <td>${escapeHtml(row.display_name)}</td>
+      <td><small>${escapeHtml(row.scheduled_at)}</small></td>
+      <td><span class="badge ${cls}">${escapeHtml(state)}</span></td>
+      <td><small>${escapeHtml(result || '—')}</small></td>
+    </tr>`;
+  }).join('');
+}
+
 async function loadNotificationEvents() {
   const rows = await api('/api/admin/notification-events');
   const tbody = $('notificationEventRows');
@@ -549,6 +583,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   if ($('refreshNotificationEvents')) $('refreshNotificationEvents').addEventListener('click', loadNotificationEvents);
+  if ($('refreshSchedulerStatus')) $('refreshSchedulerStatus').addEventListener('click', loadSchedulerStatus);
   if ($('refreshAuditLogs')) $('refreshAuditLogs').addEventListener('click', loadAuditLogs);
   if ($('showReadAudit')) $('showReadAudit').addEventListener('change', loadAuditLogs);
 

@@ -25,6 +25,7 @@ class Settings:
     web_host: str
     web_port: int
     smtp_password: str | None
+    schedule_timezone: str = "Asia/Shanghai"
 
     @property
     def is_production(self) -> bool:
@@ -75,4 +76,5 @@ def get_settings() -> Settings:
         web_host=os.getenv("MHY_WEB_HOST", "127.0.0.1"),
         web_port=int(os.getenv("MHY_WEB_PORT", "8000")),
         smtp_password=os.getenv("MHY_SMTP_PASSWORD") or None,
+        schedule_timezone=os.getenv("MHY_SCHEDULE_TIMEZONE", "Asia/Shanghai").strip() or "Asia/Shanghai",
     )

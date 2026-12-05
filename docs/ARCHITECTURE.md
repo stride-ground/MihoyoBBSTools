@@ -18,8 +18,9 @@ mhy_web/
   repository.py    账号、通知设置、运行记录持久化
   auth.py          session、角色检查和 CSRF
   users.py         Web 登录用户、密码哈希和 admin/user 角色
-  notifier.py      SMTP 邮件发送与通知路由
+  notifier.py      SMTP 邮件发送、通知路由、持久化邮件队列与静音窗口
   runner.py        legacy runtime 串行执行适配
+  scheduler.py     每日自动签到调度、一次重试编排和邮件节拍投递
   legacy_entry.py  子进程入口，把 legacy 结果转成结构化 JSON
   static/          无构建步骤的原生 HTML/CSS/JS 管理台
 ```
@@ -51,9 +52,23 @@ UI/API plaintext input
   -> 回读可能被 legacy 刷新的凭据并重新加密保存
   -> 删除临时目录
   -> 写 run_records / accounts.last_status
-  -> 按事件类型发送用户简版邮件和管理员详版邮件
-  -> 需要时发送滚动 24 小时管理员摘要
+  -> 手动运行时按事件类型把用户简版邮件和管理员详版邮件写入持久化通知队列
 ```
+
+自动调度数据流：
+
+```text
+SigninScheduler 后台线程
+  -> 每日 04:30-06:00（半开区间）为启用账号规划 90 个分钟格
+  -> 分钟格顺序按日期/波次/账号 ID 确定性伪随机分配，秒级微扰为 20-39 秒
+  -> 到点后以 trigger_type=schedule 进入 RunnerManager 串行队列
+  -> credential_expired/captcha 直接标记最终失败；failure/partial 视为可重试
+  -> 可重试失败在 06:30-08:30（半开区间）分配一个重试分钟格
+  -> 重试成功则取消失败后果；重试失败或明确账号问题才生成通知
+  -> 通知写入 notification_events 的 queued 行，最早 08:45 后每分钟最多投递一封
+```
+
+调度器仍然只调用 RunnerManager，不绕过 legacy runtime 串行约束。手动运行产生的事件邮件同样进入 08:45 静音窗口队列；管理员显式发送的 SMTP 测试邮件仍立即发送。
 
 临时 YAML 是第一阶段兼容层，不是长期凭据存储。后续应把 legacy runtime 重构为显式账号上下文，消除明文落盘。
 
@@ -78,7 +93,8 @@ legacy runtime 依赖全局 `config.config` 和 `config.config_Path`。在重构
 
 - 只允许一个签到 worker；
 - 不允许并发执行多个账号；
-- Web API 可以并发接收请求，但实际签到进入串行队列。
+- Web API 可以并发接收请求，但实际签到进入串行队列；
+- 自动调度器只负责到点入队、重试编排和邮件节拍，不并行执行签到。
 
 ## 技术选择
 

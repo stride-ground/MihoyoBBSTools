@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>管理员设置 - 米游社签到管理</title>
-  <link rel="stylesheet" href="/static/styles.css?v=audit-2">
+  <link rel="stylesheet" href="/static/styles.css?v=scheduler-1">
 </head>
 <body>
   <main class="shell">
@@ -69,7 +69,7 @@
               <label class="checkline"><input id="adminNotifyFailure" type="checkbox" checked> 失败同步</label>
               <label class="checkline"><input id="adminNotifyCaptcha" type="checkbox" checked> 验证码同步</label>
               <label class="checkline"><input id="adminNotifyCredential" type="checkbox" checked> 凭据失效同步</label>
-              <label class="checkline"><input id="adminNotifyDigest" type="checkbox"> 每日摘要（预留）</label>
+              <label class="checkline"><input id="adminNotifyDigest" type="checkbox"> 每日摘要</label>
               <label>测试收件人
                 <input id="testRecipient" type="email">
               </label>
@@ -119,6 +119,21 @@
         </div>
         <section class="card">
           <div class="section-title">
+            <h2>自动调度状态</h2>
+            <button type="button" id="refreshSchedulerStatus" class="secondary">刷新</button>
+          </div>
+          <p class="muted">第一波 04:30-06:00 按分钟格伪随机错开；可重试失败在 06:30-08:30 重试一次；通知邮件最早 08:45 后每分钟最多一封。</p>
+          <div id="schedulerSummary" class="badges"></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>波次</th><th>账号</th><th>计划时间</th><th>状态</th><th>结果</th></tr></thead>
+              <tbody id="schedulerRows"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="section-title">
             <h2>用户行为审计</h2>
             <div><label class="checkline"><input id="showReadAudit" type="checkbox"> 显示查询/登录</label><button type="button" id="refreshAuditLogs" class="secondary">刷新</button></div>
           </div>
@@ -144,6 +159,6 @@
 
     <div id="toast" class="toast hidden"></div>
   </main>
-  <script src="/static/app.js?v=audit-2" defer></script>
+  <script src="/static/app.js?v=scheduler-1" defer></script>
 </body>
 </html>

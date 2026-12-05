@@ -84,6 +84,8 @@ def test_credential_success_and_rate_limit_notifications(tmp_path, monkeypatch):
     for event_type in ("credential_expired", "success"):
         result = route_event_notification(conn, box, account=account, settings=settings, event=event_from_account_row(account, event_type=event_type, module="test", message="测试"))
         assert result["user@example.com"] == "sent"
+        if event_type == "success":
+            assert "admin@example.com" not in result
     assert all("secret-value" not in item["body"] for item in sent)
     again = route_event_notification(conn, box, account=account, settings=settings, event=event_from_account_row(account, event_type="success", module="test", message="测试"))
     assert again["user@example.com"] == "rate_limited"
@@ -116,6 +118,30 @@ def test_admin_daily_digest_summarizes_runs_and_is_daily_limited(tmp_path, monke
     assert "cookie_token" not in sent[0]["body"].lower() or "不包含" in sent[0]["body"]
     assert send_admin_daily_digest(conn, box, settings=settings) == "rate_limited"
     assert len(sent) == 1
+    conn.close()
+
+
+def test_admin_daily_digest_can_be_queued_for_mail_window(tmp_path, monkeypatch):
+    key = Fernet.generate_key().decode(); box = SecretBox.from_keys([key])
+    conn = connect(tmp_path / "digest-queue.db"); init_db(conn)
+    update_notification_settings(
+        conn,
+        box,
+        NotificationSettingsIn(
+            smtp_host="smtp.example.com", smtp_from="bot@example.com",
+            admin_notify_enabled=True, admin_notify_email="admin@example.com", admin_notify_digest=True,
+        ),
+    )
+    settings = get_notification_settings_row(conn)
+    sent=[]; monkeypatch.setattr("mhy_web.notifier.send_email", lambda **kwargs: sent.append(kwargs))
+    not_before = "2026-12-06T00:45:00+00:00"
+    assert send_admin_daily_digest(conn, box, settings=settings, not_before=not_before) == "queued"
+    assert sent == []
+    row = conn.execute("SELECT * FROM notification_events WHERE event_type = 'digest'").fetchone()
+    assert row["status"] == "queued"
+    assert row["not_before"] == not_before
+    assert "每日摘要" in row["subject"]
+    assert "过去 24 小时签到摘要" in row["body"]
     conn.close()
 
 

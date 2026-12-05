@@ -29,6 +29,12 @@ MHY_ENV=development
 MHY_DATABASE_PATH=./data/mhy.db
 ```
 
+自动调度默认使用 `Asia/Shanghai`；如服务器服务其他时区，可设置：
+
+```bash
+MHY_SCHEDULE_TIMEZONE=Asia/Shanghai
+```
+
 ## 启动 Web 服务
 
 ```bash

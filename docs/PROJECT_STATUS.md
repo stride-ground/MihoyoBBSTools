@@ -2,8 +2,8 @@
 
 ## 当前阶段
 
-- 阶段：阶段 1 MVP、阶段 2 扫码登录核心闭环、阶段 3 邮件通知/行为审计/账号归属提示均已合入主干。
-- 当前开发分支：尚未创建；新工作应从 `master` 切短期分支。
+- 阶段：阶段 1 MVP、阶段 2 扫码登录核心闭环、阶段 3 邮件通知/行为审计/账号归属提示均已合入主干；阶段 4 自动调度开发已在短期分支完成，等待审核/合入。
+- 当前开发分支：`feature/auto-scheduler`。
 - 主干分支：`master`。
 - 本文件只记录仓库/人工控制状态和带时间戳的历史验证观察；CI、远端分支保护、open PR 等外部可变事实需要现场查询。
 
@@ -14,6 +14,7 @@
 - Git 身份使用 `desktop <yjpcrseukw@outlook.com>`。
 - 本项目允许保留 AI 署名。
 - Git push/pull 使用 `github-yjp` SSH alias。
+- 用户已批准阶段 4 自动调度：第一波 04:30-06:00，按分钟格错开并加微扰；网络/临时失败 06:30-08:30 重试一次；明确账号问题不重试；邮件最早 08:45 后每分钟最多一封。
 
 ## 已完成（本分支工作区）
 
@@ -31,15 +32,23 @@
   - 原生 HTML/CSS/JS 管理界面。
 - 新增 pytest 覆盖加密、API、凭据映射、通知路由、QR 登录、V2 exchange、SQLite 并发回归和 legacy 凭据回写保护。
 - 新增治理与安全文档骨架。
+- 本分支新增自动调度：
+  - `SigninScheduler` 随 FastAPI lifespan 启动，持久化 `schedule_jobs`；
+  - 第一波 04:30-06:00（半开区间）90 个分钟格，按日期/账号确定性伪随机分配，秒级微扰 20-39 秒；
+  - `credential_expired`/`captcha` 不重试，`failure`/`partial` 在 06:30-08:30（半开区间）安排一次重试；
+  - 重试成功不产生第一波失败邮件，重试失败或明确账号问题才生成通知；
+  - `notification_events` 扩展为持久化邮件队列，08:45 后每分钟最多一封；
+  - 管理员 `/admin` 页面和 `/api/admin/scheduler` 可查看调度状态。
 
 ## 验证快照（本地历史观察，不代表 CI 当前状态）
 
 时间：2026-12-05，本机 Windows 工作区。
 
-- `uv run pytest`：35 passed。
+- `uv run pytest`：52 passed。
 - `uv run python -m compileall -q mhy_web`：通过。
 - `node --check mhy_web/static/app.js`：通过。
 - `uv run python scripts/check_secrets.py`：通过。
+- 阶段 4 浏览器 smoke：管理员登录后 `/admin` 可见“自动调度状态”，调度器显示运行中、时区 `Asia/Shanghai`、待发邮件计数和今日任务表；测试用临时数据库已删除。
 - 浏览器 smoke test：登录页可渲染；管理员登录后能看到“管理员设置”入口，`/` 签到页不显示 SMTP/管理员通知；创建普通用户后，普通用户会被带回签到页且看不到管理员入口。早期 smoke test 用假凭据创建账号成功，列表只显示凭据状态，不显示秘密明文。
 - 真实扫码 smoke test：第一次 HYPContainer 通道 confirmed 且能换票，但 BBS 社区签到稳定 `-100`；第二次 App-BBS 通道 confirmed 后，BBS 签到单接口 `retcode=0`，账号 2 完整手动签到运行记录为 `success`。第一次通道创建的重复 smoke 账号已按用户批准从本地开发库删除。
 - UI/API 防误改验证：编辑账号需确认；编辑模式凭据默认锁定；PATCH 未带 `credentials_confirmed` 的凭据修改返回 400，显式确认后才允许加密更新。UI 文案 `App（推荐，含 SToken）` 明确对应 `flow=app_bbs`，不是旧 HYPContainer `flow=app`。浏览器 smoke 中还发现静态 JS 缓存会导致旧 UI 继续运行，已为 JS/CSS 增加版本参数。扫码授权已并入添加账号卡片并支持展示名；任务勾选已按国服/国际服/云游戏父子层级和独立网页活动展示。
@@ -55,10 +64,12 @@
 ## 未完成/风险
 
 - legacy 临时 YAML 在执行期间仍有明文短时间落盘，详见 [SECURITY](../SECURITY.md)。
-- 每日摘要当前是滚动 24 小时摘要，在签到运行后触发且约每日最多一封，也可手动触发；固定时间调度仍属于后续自动调度阶段。
+- 04:30-06:00 半开窗口最多 90 个账号分钟格；超出容量会显式标记 `slot_exhausted`，不满足更大账号规模。
+- 自动调度尚未经过真实米哈游账号端到端签到验证；当前行为由持久化调度、runner fake 和 API/UI 自动化测试覆盖。
 - `docs/GOVERNANCE_COVERAGE.json` 仍是未完成的机器审核骨架，不应解释为治理覆盖已完成。
 
 ## 下一步
 
-1. 决定下一阶段优先做自动调度、legacy 执行上下文重构，还是云游戏 Token 辅助。
-2. 如需验证修正后的用户简版邮件真实投递，可在避免邮件轰炸的前提下单独发送一次样例；当前分层文案已由自动化测试覆盖。
+1. 审核并合入 `feature/auto-scheduler`；合并后观察至少一个真实每日窗口。
+2. 后续优先评估 legacy 执行上下文重构，消除临时 YAML 明文落盘。
+3. 云游戏 Token 辅助仍待单独评审。
