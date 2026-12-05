@@ -55,9 +55,24 @@ node --check mhy_web/static/app.js
 
 当前仓库没有统一的 lint 配置；上游 legacy 代码风格保持最小侵入，新增 `mhy_web/` 代码优先保证类型清晰、无秘密泄漏和测试覆盖。
 
-## legacy CLI 兼容
+## legacy CLI 兼容与配置转换
 
-上游 CLI 仍然可以按原 README 使用，但那是兼容路径，不是社区版目标形态。社区版 Web 执行通过 `RunnerManager` 生成短期临时 YAML 调用 legacy runtime。
+上游 CLI 仍然可以按原 README 使用，但那是兼容路径，不是社区版目标形态。社区版 Web 执行通过 `RunnerManager` 把单账号显式上下文传入 `mhy_web.legacy_entry` 子进程，不再生成短期临时 YAML。
+
+把旧 `config.yaml` 导入社区版加密 SQLite：
+
+```bash
+# 只检查转换结果，不写数据库；输出只包含字段有无，不包含秘密值
+uv run python scripts/import_legacy_config.py config/config.yaml --name "我的账号" --dry-run
+
+# 实际导入；需要 MHY_SECRET_KEY 或 MHY_SECRET_KEY_RING
+uv run python scripts/import_legacy_config.py config/config.yaml --name "我的账号" --database ./data/mhy.db
+
+# 明确允许覆盖同名账号的凭据、设备和任务配置
+uv run python scripts/import_legacy_config.py config/config.yaml --name "我的账号" --database ./data/mhy.db --update-existing
+```
+
+同名账号默认拒绝覆盖。任务配置只按已知允许列表迁移；`push`、已移除的 competition 和未知自定义字段不会进入社区版非密文配置。
 
 ## 浏览器 smoke test
 

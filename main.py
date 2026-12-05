@@ -2,6 +2,7 @@ import os
 import time
 import random
 import logging
+from copy import deepcopy
 from typing import Tuple, Optional
 from enum import Enum
 
@@ -33,9 +34,13 @@ def check_github_actions() -> None:
         exit(0)
 
 
-def initialize_config() -> Tuple[bool, Optional[str]]:
-    """初始化配置"""
-    config.load_config()
+def initialize_config(runtime_config: Optional[dict] = None) -> Tuple[bool, Optional[str]]:
+    """初始化配置；有显式上下文时不再读取 YAML 文件。"""
+    if runtime_config is None:
+        config.load_config()
+    else:
+        config.config = deepcopy(runtime_config)
+        config.config["account"]["cookie"] = str(config.config["account"].get("cookie", "")).rstrip(" ")
     if not config.config["enable"]:
         log.warning("Config 未启用！")
         return False, "Config 未启用！"
@@ -104,13 +109,13 @@ def run_web_activity() -> None:
         web_activity.run_task()
 
 
-def main() -> Tuple[int, str]:
-    """主执行函数"""
+def main(runtime_config: Optional[dict] = None) -> Tuple[int, str]:
+    """主执行函数；Web 子进程传入显式单账号上下文，CLI 仍读取 YAML。"""
     check_github_actions()
 
     clear_push_message()
 
-    success, msg = initialize_config()
+    success, msg = initialize_config(runtime_config)
     if not success:
         return StatusCode.FAILURE.value, msg
     tools.refresh_lifecycle_id()

@@ -66,7 +66,7 @@ def _json_loads(value: str | None, default: Any) -> Any:
         return default
 
 
-def _cloud_tokens_decrypt(box: SecretBox, cipher: str) -> dict[str, str]:
+def decrypt_cloud_tokens(box: SecretBox, cipher: str) -> dict[str, str]:
     plain = box.decrypt_secret(cipher) if cipher else ""
     if not plain:
         return {}
@@ -74,7 +74,7 @@ def _cloud_tokens_decrypt(box: SecretBox, cipher: str) -> dict[str, str]:
     return {str(k): str(v) for k, v in data.items() if isinstance(v, str) and v}
 
 
-def _cloud_tokens_encrypt(box: SecretBox, tokens: dict[str, str]) -> str:
+def encrypt_cloud_tokens(box: SecretBox, tokens: dict[str, str]) -> str:
     clean = {key: value for key, value in tokens.items() if value}
     if not clean:
         return ""
@@ -139,7 +139,7 @@ def create_account(conn: sqlite3.Connection, box: SecretBox, payload: AccountCre
     credentials = payload.credentials or CredentialsIn()
     encrypted = _credential_parts(box, credentials)
     raw_cloud_tokens = _extract_cloud_tokens(credentials)
-    cloud_tokens = _cloud_tokens_encrypt(box, raw_cloud_tokens)
+    cloud_tokens = encrypt_cloud_tokens(box, raw_cloud_tokens)
     cur = conn.execute(
         """
         INSERT INTO accounts(
@@ -221,7 +221,7 @@ def update_account(conn: sqlite3.Connection, box: SecretBox, account_id: int, pa
 
     if payload.credentials is not None:
         updates.update(_credential_parts(box, payload.credentials))
-        existing_tokens = _cloud_tokens_decrypt(box, row["cloud_tokens_enc_json"])
+        existing_tokens = decrypt_cloud_tokens(box, row["cloud_tokens_enc_json"])
         changed = False
         for field, key in CLOUD_TOKEN_KEYS.items():
             value = getattr(payload.credentials, field)
@@ -232,7 +232,7 @@ def update_account(conn: sqlite3.Connection, box: SecretBox, account_id: int, pa
                 else:
                     existing_tokens.pop(key, None)
         if changed:
-            updates["cloud_tokens_enc_json"] = _cloud_tokens_encrypt(box, existing_tokens)
+            updates["cloud_tokens_enc_json"] = encrypt_cloud_tokens(box, existing_tokens)
             updates["cloud_token_keys"] = ",".join(sorted(existing_tokens))
 
     if not updates:
@@ -259,7 +259,7 @@ def decrypt_account_credentials(box: SecretBox, row: sqlite3.Row) -> dict[str, A
         "uid": row["uid"],
         "stuid": row["stuid"],
         "mid": row["mid"],
-        "cloud_tokens": _cloud_tokens_decrypt(box, row["cloud_tokens_enc_json"]),
+        "cloud_tokens": decrypt_cloud_tokens(box, row["cloud_tokens_enc_json"]),
     }
 
 

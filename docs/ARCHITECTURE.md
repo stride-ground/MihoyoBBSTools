@@ -21,7 +21,8 @@ mhy_web/
   notifier.py      SMTP 邮件发送、通知路由、持久化邮件队列与静音窗口
   runner.py        legacy runtime 串行执行适配
   scheduler.py     每日自动签到调度、一次重试编排和邮件节拍投递
-  legacy_entry.py  子进程入口，把 legacy 结果转成结构化 JSON
+  legacy_entry.py  子进程入口，用显式上下文执行 legacy 并返回结构化结果
+  legacy_import.py legacy YAML 配置到加密 SQLite 账号模型的转换与导入
   static/          无构建步骤的原生 HTML/CSS/JS 管理台
 ```
 
@@ -42,15 +43,14 @@ UI/API plaintext input
 ### 签到执行
 
 ```text
-手动触发 API
+手动触发 API 或自动调度入队
   -> RunnerManager 单 worker 串行执行
   -> 读取账号并解密到内存
-  -> 组装 legacy config
-  -> 写入短期临时 config.yaml
-  -> 子进程执行 mhy_web.legacy_entry
-  -> 解析结构化结果
-  -> 回读可能被 legacy 刷新的凭据并重新加密保存
-  -> 删除临时目录
+  -> 组装单个账号的显式 legacy execution context
+  -> 通过子进程 stdin 传入 JSON 上下文；不写临时 config.yaml
+  -> 子进程用该上下文初始化 legacy runtime，并禁止 legacy save_config 落盘
+  -> 子进程把结构化结果和一次性密钥加密的账号凭据状态返回 stdout
+  -> 父进程解密状态、筛选可回写字段并重新以 enc:v1: 保存
   -> 写 run_records / accounts.last_status
   -> 手动运行时按事件类型把用户简版邮件和管理员详版邮件写入持久化通知队列
 ```
@@ -70,7 +70,19 @@ SigninScheduler 后台线程
 
 调度器仍然只调用 RunnerManager，不绕过 legacy runtime 串行约束。手动运行产生的事件邮件同样进入 08:45 静音窗口队列；管理员显式发送的 SMTP 测试邮件仍立即发送。
 
-临时 YAML 是第一阶段兼容层，不是长期凭据存储。后续应把 legacy runtime 重构为显式账号上下文，消除明文落盘。
+### legacy 配置转换
+
+```text
+legacy config.yaml
+  -> scripts/import_legacy_config.py 或 mhy_web.legacy_import
+  -> safe_load 并升级 version 13-16 的配置形状
+  -> Cookie/SToken/云游戏 Token 进入 CredentialsIn
+  -> 任务开关使用允许列表复制到非密文 task_config，未知字段和秘密字段不复制
+  -> create/update 时统一经 SecretBox 加密入库
+  -> CLI 只输出账号 ID、展示名、字段存在性和警告，不输出秘密值
+```
+
+legacy runtime 内部仍使用全局 `config.config`；当前完成的是进程边界显式上下文和明文临时 YAML 消除，不代表 legacy 内部已经并发安全。
 
 ## 审计与归属
 
@@ -89,7 +101,7 @@ SigninScheduler 后台线程
 
 ## 并发约束
 
-legacy runtime 依赖全局 `config.config` 和 `config.config_Path`。在重构完成前：
+legacy runtime 内部仍依赖全局 `config.config`。虽然进程边界已经改为显式上下文，在 legacy 内部彻底去全局化之前：
 
 - 只允许一个签到 worker；
 - 不允许并发执行多个账号；

@@ -2,8 +2,8 @@
 
 ## 当前阶段
 
-- 阶段：阶段 1 MVP、阶段 2 扫码登录核心闭环、阶段 3 邮件通知/行为审计/账号归属提示均已合入主干；阶段 4 自动调度开发已在短期分支完成，等待审核/合入。
-- 当前开发分支：`feature/auto-scheduler`。
+- 阶段：阶段 1 MVP、阶段 2 扫码登录核心闭环、阶段 3 邮件通知/行为审计/账号归属提示均已合入主干；阶段 4 自动调度和阶段 5 显式执行上下文/legacy 配置转换已在短期分支完成，等待审核、统一冒烟测试与合入。
+- 当前开发分支：`feature/execution-context`（基于 `feature/auto-scheduler`）。
 - 主干分支：`master`。
 - 本文件只记录仓库/人工控制状态和带时间戳的历史验证观察；CI、远端分支保护、open PR 等外部可变事实需要现场查询。
 
@@ -15,6 +15,7 @@
 - 本项目允许保留 AI 署名。
 - Git push/pull 使用 `github-yjp` SSH alias。
 - 用户已批准阶段 4 自动调度：第一波 04:30-06:00，按分钟格错开并加微扰；网络/临时失败 06:30-08:30 重试一次；明确账号问题不重试；邮件最早 08:45 后每分钟最多一封。
+- 用户已批准阶段 5 上下文重构和 legacy 配置转换工具；本阶段完成后需等待用户授权再统一冒烟测试。
 
 ## 已完成（本分支工作区）
 
@@ -39,15 +40,22 @@
   - 重试成功不产生第一波失败邮件，重试失败或明确账号问题才生成通知；
   - `notification_events` 扩展为持久化邮件队列，08:45 后每分钟最多一封；
   - 管理员 `/admin` 页面和 `/api/admin/scheduler` 可查看调度状态。
+- 本分支新增显式执行上下文与 legacy 配置转换：
+  - Web 签到子进程通过 stdin 接收单账号 JSON execution context，不再写临时明文 `config.yaml`；
+  - legacy runtime 在子进程内禁止 `save_config` 落盘，账号凭据刷新状态用一次性 Fernet key 加密返回后再加密入库；
+  - `StokenError`/`CookieError` 破坏性占位符不会覆盖 Web 凭据，失效云游戏 Token 可回写删除；
+  - `scripts/import_legacy_config.py` 支持 version 13-16 legacy YAML、dry-run、创建账号和显式 `--update-existing` 替换；
+  - 转换后的秘密字段加密入库，非密文任务配置采用允许列表，未知自定义字段不迁移。
 
 ## 验证快照（本地历史观察，不代表 CI 当前状态）
 
 时间：2026-12-05，本机 Windows 工作区。
 
-- `uv run pytest`：52 passed。
-- `uv run python -m compileall -q mhy_web`：通过。
+- `uv run pytest`：67 passed。
+- `uv run python -m compileall -q mhy_web scripts main.py`：通过。
 - `node --check mhy_web/static/app.js`：通过。
 - `uv run python scripts/check_secrets.py`：通过。
+- 阶段 5 验证：显式上下文子进程自动化测试证明 stdin 上下文可执行且不需要/不创建配置文件；legacy 转换 CLI dry-run 可运行且不写数据库。按用户要求，统一浏览器/真实签到冒烟测试暂缓，等待授权。
 - 阶段 4 浏览器 smoke：管理员登录后 `/admin` 可见“自动调度状态”，调度器显示运行中、时区 `Asia/Shanghai`、待发邮件计数和今日任务表；测试用临时数据库已删除。
 - 浏览器 smoke test：登录页可渲染；管理员登录后能看到“管理员设置”入口，`/` 签到页不显示 SMTP/管理员通知；创建普通用户后，普通用户会被带回签到页且看不到管理员入口。早期 smoke test 用假凭据创建账号成功，列表只显示凭据状态，不显示秘密明文。
 - 真实扫码 smoke test：第一次 HYPContainer 通道 confirmed 且能换票，但 BBS 社区签到稳定 `-100`；第二次 App-BBS 通道 confirmed 后，BBS 签到单接口 `retcode=0`，账号 2 完整手动签到运行记录为 `success`。第一次通道创建的重复 smoke 账号已按用户批准从本地开发库删除。
@@ -63,13 +71,13 @@
 
 ## 未完成/风险
 
-- legacy 临时 YAML 在执行期间仍有明文短时间落盘，详见 [SECURITY](../SECURITY.md)。
+- legacy runtime 内部仍使用全局 `config.config`，签到串行约束不能解除；本阶段只完成进程边界显式上下文和明文临时 YAML 消除。
 - 04:30-06:00 半开窗口最多 90 个账号分钟格；超出容量会显式标记 `slot_exhausted`，不满足更大账号规模。
-- 自动调度尚未经过真实米哈游账号端到端签到验证；当前行为由持久化调度、runner fake 和 API/UI 自动化测试覆盖。
+- 自动调度和新执行上下文尚未经过真实米哈游账号端到端签到验证；用户要求等待授权后统一冒烟测试。
 - `docs/GOVERNANCE_COVERAGE.json` 仍是未完成的机器审核骨架，不应解释为治理覆盖已完成。
 
 ## 下一步
 
-1. 审核并合入 `feature/auto-scheduler`；合并后观察至少一个真实每日窗口。
-2. 后续优先评估 legacy 执行上下文重构，消除临时 YAML 明文落盘。
-3. 云游戏 Token 辅助仍待单独评审。
+1. 等待用户授权统一冒烟测试：重点覆盖 legacy YAML 转换 dry-run/导入、手动签到、凭据刷新回写、自动调度状态和非密文存储检查。
+2. 冒烟通过后审核并合入 `feature/execution-context`（包含 `feature/auto-scheduler` 基础）；合并后观察至少一个真实每日窗口。
+3. 后续再评估 legacy 内部彻底去全局化和云游戏 Token 辅助；二者都不应默认批准。
