@@ -149,9 +149,34 @@ def init_db(conn: sqlite3.Connection) -> None:
             recipient TEXT NOT NULL,
             status TEXT NOT NULL,
             error_message_safe TEXT,
+            subject TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL DEFAULT '',
+            not_before TEXT,
+            processed_at TEXT,
             created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS schedule_jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_date TEXT NOT NULL,
+            wave TEXT NOT NULL CHECK(wave IN ('first', 'retry')),
+            account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            slot_index INTEGER,
+            scheduled_at TEXT NOT NULL,
+            status TEXT NOT NULL,
+            run_id INTEGER REFERENCES run_records(id) ON DELETE SET NULL,
+            parent_job_id INTEGER REFERENCES schedule_jobs(id) ON DELETE SET NULL,
+            result_status TEXT,
+            result_error_type TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(job_date, wave, account_id)
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_schedule_jobs_unique_slot
+            ON schedule_jobs(job_date, wave, slot_index)
+            WHERE slot_index IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_schedule_jobs_due ON schedule_jobs(status, scheduled_at);
         CREATE INDEX IF NOT EXISTS idx_run_records_account ON run_records(account_id, started_at DESC);
         CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_notification_events_rate ON notification_events(account_id, event_type, recipient, created_at DESC);
@@ -172,6 +197,17 @@ def init_db(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE accounts ADD COLUMN cloud_token_keys TEXT NOT NULL DEFAULT ''")
     if "created_by" not in account_columns:
         conn.execute("ALTER TABLE accounts ADD COLUMN created_by TEXT NOT NULL DEFAULT ''")
+
+    notification_columns = {row[1] for row in conn.execute("PRAGMA table_info(notification_events)").fetchall()}
+    if "subject" not in notification_columns:
+        conn.execute("ALTER TABLE notification_events ADD COLUMN subject TEXT NOT NULL DEFAULT ''")
+    if "body" not in notification_columns:
+        conn.execute("ALTER TABLE notification_events ADD COLUMN body TEXT NOT NULL DEFAULT ''")
+    if "not_before" not in notification_columns:
+        conn.execute("ALTER TABLE notification_events ADD COLUMN not_before TEXT")
+    if "processed_at" not in notification_columns:
+        conn.execute("ALTER TABLE notification_events ADD COLUMN processed_at TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_notification_events_due ON notification_events(status, not_before)")
 
     now = utcnow()
     if conn.execute("SELECT id FROM notification_settings WHERE id = 1").fetchone() is None:

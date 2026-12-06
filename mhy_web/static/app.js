@@ -76,7 +76,7 @@ async function loadCurrentView() {
   const tasks = [];
   if (hasSigninUi()) tasks.push(loadAccounts());
   if (hasAdminUi() && isAdminPage && currentRole === 'admin') {
-    tasks.push(loadNotificationSettings(), loadUsers(), loadNotificationEvents(), loadAuditLogs());
+    tasks.push(loadNotificationSettings(), loadUsers(), loadNotificationEvents(), loadAuditLogs(), loadSchedulerStatus());
   }
   await Promise.all(tasks);
 }
@@ -322,6 +322,122 @@ window.removeAccount = async function removeAccount(id) {
   } catch (error) { toast(error.message, 'error'); }
 };
 
+const LEGACY_IMPORT_MAX_FILES = 50;
+const LEGACY_IMPORT_MAX_FILE_SIZE = 256 * 1024;
+let legacyImportItems = [];
+let legacyImportSubmitting = false;
+
+function legacyDisplayNameFromFilename(filename) {
+  const stem = filename.replace(/\.ya?ml$/i, '').trim();
+  return stem || 'legacy账号';
+}
+
+function updateLegacyImportControls() {
+  if (!$('startLegacyImport')) return;
+  const hasImportableContent = legacyImportItems.some((item) => Boolean(item.content));
+  $('chooseLegacyYamlFiles').disabled = legacyImportSubmitting;
+  $('clearLegacyImport').disabled = legacyImportSubmitting || !legacyImportItems.length;
+  $('startLegacyImport').disabled = legacyImportSubmitting || !hasImportableContent;
+  $('startLegacyImport').textContent = legacyImportSubmitting ? '导入中…' : '开始转换导入';
+}
+
+function legacyImportResultHtml(item) {
+  if (!item.result) return '<span class="badge off">待导入</span>';
+  const result = item.result;
+  if (result.status === 'failed') {
+    return `<span class="badge err">失败</span><br><small>${escapeHtml(result.error || '转换失败')}</small>`;
+  }
+  const actionText = result.status === 'updated' ? '已更新' : '已创建';
+  const warnings = (result.warnings || []).length ? `<br><small>警告：${escapeHtml(result.warnings.join('；'))}</small>` : '';
+  return `<span class="badge ok">${actionText}</span> <small>账号 #${escapeHtml(result.account_id)}</small>${warnings}`;
+}
+
+function renderLegacyImportRows() {
+  const tbody = $('legacyImportRows');
+  if (!tbody) return;
+  if (!legacyImportItems.length) {
+    tbody.innerHTML = '<tr><td colspan="3">还没有选择 YAML 文件。</td></tr>';
+    updateLegacyImportControls();
+    return;
+  }
+  tbody.innerHTML = legacyImportItems.map((item, index) => `
+    <tr>
+      <td><strong>${escapeHtml(item.filename)}</strong></td>
+      <td><input class="legacy-name-input" data-index="${index}" value="${escapeHtml(item.displayName)}" maxlength="80" ${item.content ? '' : 'disabled'}></td>
+      <td>${legacyImportResultHtml(item)}</td>
+    </tr>`).join('');
+  updateLegacyImportControls();
+}
+
+async function readLegacyYamlFiles(files) {
+  const skipped = [];
+  for (const file of files) {
+    if (legacyImportItems.length >= LEGACY_IMPORT_MAX_FILES) {
+      skipped.push(`${file.name}（超过每批 ${LEGACY_IMPORT_MAX_FILES} 个文件限制）`);
+      continue;
+    }
+    if (!/\.ya?ml$/i.test(file.name) || file.size > LEGACY_IMPORT_MAX_FILE_SIZE) {
+      skipped.push(`${file.name}（仅支持不超过 256 KiB 的 .yaml/.yml 文件）`);
+      continue;
+    }
+    const content = await file.text();
+    legacyImportItems.push({
+      filename: file.name,
+      displayName: legacyDisplayNameFromFilename(file.name),
+      content,
+      result: null,
+    });
+  }
+  renderLegacyImportRows();
+  if (skipped.length) toast(`已跳过 ${skipped.length} 个文件：\n${skipped.join('\n')}`, 'error');
+  else if (files.length) toast(`已读取 ${files.length} 个 YAML 文件；请确认展示名后开始导入。`, 'success');
+}
+
+function clearLegacyImport() {
+  legacyImportItems = [];
+  renderLegacyImportRows();
+}
+
+async function submitLegacyYamlImport() {
+  const itemsToImport = legacyImportItems.filter((item) => item.content);
+  if (!itemsToImport.length) { toast('请先选择 YAML 文件', 'error'); return; }
+  const emptyName = itemsToImport.find((item) => !item.displayName.trim());
+  if (emptyName) { toast(`文件 ${emptyName.filename} 的展示名不能为空`, 'error'); return; }
+  const normalizedNames = itemsToImport.map((item) => item.displayName.trim().replace(/\s+/g, ' ').toLowerCase());
+  if (new Set(normalizedNames).size !== normalizedNames.length && !confirm('列表中存在重复展示名。服务端会按顺序逐项处理，后项可能因为同名而失败或覆盖前项。确定继续吗？')) return;
+  if (checked('legacyImportOverwrite') && !confirm('覆盖同名账号是破坏性操作：legacy 文件中缺失或清空的凭据字段会清除旧值。确定继续吗？')) return;
+
+  legacyImportSubmitting = true;
+  updateLegacyImportControls();
+  try {
+    const response = await api('/api/accounts/import-legacy', {
+      method: 'POST',
+      body: JSON.stringify({
+        update_existing: checked('legacyImportOverwrite'),
+        items: itemsToImport.map((item) => ({
+          filename: item.filename,
+          display_name: item.displayName.trim(),
+          content: item.content,
+        })),
+      }),
+    });
+    response.results.forEach((result, index) => {
+      const item = itemsToImport[index];
+      if (!item) return;
+      item.result = result;
+      item.content = result.status === 'failed' ? item.content : '';
+    });
+    renderLegacyImportRows();
+    toast(`YAML 转换完成：成功 ${response.succeeded} 个，失败 ${response.failed} 个。`, response.failed ? 'error' : 'success');
+    await loadAccounts();
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    legacyImportSubmitting = false;
+    updateLegacyImportControls();
+  }
+}
+
 async function loadNotificationSettings() {
   const data = await api('/api/settings/notifications');
   $('smtpHost').value = data.smtp_host || '';
@@ -349,6 +465,40 @@ async function loadAuditLogs() {
     <td><small>${escapeHtml(row.created_at)}</small></td><td>${escapeHtml(row.actor)}</td><td>${escapeHtml(row.action)}</td>
     <td>${escapeHtml(row.target_label || row.target_type)}</td><td>${escapeHtml(row.ip)}</td><td><small>${escapeHtml(JSON.stringify(row.detail || {}))}</small></td>
   </tr>`).join('');
+}
+
+async function loadSchedulerStatus() {
+  if (!$('schedulerRows')) return;
+  const data = await api('/api/admin/scheduler');
+  const statusText = {
+    pending: '待执行', queued: '执行中', succeeded: '成功', failed_final: '最终失败',
+    retry_scheduled: '已安排重试', skipped: '已跳过',
+  };
+  const waveText = {first: '第一波', retry: '重试'};
+  $('schedulerSummary').innerHTML = [
+    `<span class="badge ${data.running ? 'ok' : 'err'}">${data.running ? '调度器运行中' : '调度器未运行'}</span>`,
+    `<span class="badge off">时区 ${escapeHtml(data.timezone)}</span>`,
+    `<span class="badge off">待发邮件 ${escapeHtml(data.pending_notifications)}</span>`,
+    data.next_run_at ? `<span class="badge warn">下次 ${escapeHtml(data.next_run_at)}</span>` : '<span class="badge off">今日无待执行</span>',
+    data.last_error ? `<span class="badge err">错误 ${escapeHtml(data.last_error)}</span>` : '',
+  ].join('');
+  const rows = data.jobs || [];
+  if (!rows.length) {
+    $('schedulerRows').innerHTML = '<tr><td colspan="5">今日还没有调度任务；服务会在窗口前自动规划。</td></tr>';
+    return;
+  }
+  $('schedulerRows').innerHTML = rows.map((row) => {
+    const state = statusText[row.status] || row.status;
+    const cls = row.status === 'succeeded' ? 'ok' : row.status === 'failed_final' || row.status === 'skipped' ? 'err' : row.status === 'retry_scheduled' ? 'warn' : 'off';
+    const result = [row.result_status, row.result_error_type].filter(Boolean).join(' / ');
+    return `<tr>
+      <td>${escapeHtml(waveText[row.wave] || row.wave)}</td>
+      <td>${escapeHtml(row.display_name)}</td>
+      <td><small>${escapeHtml(row.scheduled_at)}</small></td>
+      <td><span class="badge ${cls}">${escapeHtml(state)}</span></td>
+      <td><small>${escapeHtml(result || '—')}</small></td>
+    </tr>`;
+  }).join('');
 }
 
 async function loadNotificationEvents() {
@@ -468,6 +618,19 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   if ($('refreshBtn')) $('refreshBtn').addEventListener('click', loadAccounts);
+  if ($('chooseLegacyYamlFiles')) $('chooseLegacyYamlFiles').addEventListener('click', () => $('legacyYamlFiles').click());
+  if ($('legacyYamlFiles')) $('legacyYamlFiles').addEventListener('change', async (event) => {
+    await readLegacyYamlFiles(Array.from(event.target.files || []));
+    event.target.value = '';
+  });
+  if ($('startLegacyImport')) $('startLegacyImport').addEventListener('click', submitLegacyYamlImport);
+  if ($('clearLegacyImport')) $('clearLegacyImport').addEventListener('click', clearLegacyImport);
+  if ($('legacyImportRows')) $('legacyImportRows').addEventListener('input', (event) => {
+    if (!event.target.matches('.legacy-name-input')) return;
+    const item = legacyImportItems[Number(event.target.dataset.index)];
+    if (item) item.displayName = event.target.value;
+  });
+  if ($('legacyImportRows')) renderLegacyImportRows();
   if ($('resetAccountForm')) $('resetAccountForm').addEventListener('click', resetAccountForm);
   if ($('confirmCredentialChange')) $('confirmCredentialChange').addEventListener('change', () => {
     setCredentialInputsEnabled(checked('confirmCredentialChange'));
@@ -549,6 +712,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   if ($('refreshNotificationEvents')) $('refreshNotificationEvents').addEventListener('click', loadNotificationEvents);
+  if ($('refreshSchedulerStatus')) $('refreshSchedulerStatus').addEventListener('click', loadSchedulerStatus);
   if ($('refreshAuditLogs')) $('refreshAuditLogs').addEventListener('click', loadAuditLogs);
   if ($('showReadAudit')) $('showReadAudit').addEventListener('change', loadAuditLogs);
 

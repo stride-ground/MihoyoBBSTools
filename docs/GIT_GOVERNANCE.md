@@ -42,7 +42,7 @@ git@github-yjp:Womsxd/MihoyoBBSTools.git
 - 不把 token 或密码写进 remote URL。
 - 检查 SSH config 时只记录 alias 是否存在，不复制私钥路径或内容。
 
-GitHub PR、issue、merge、分支保护等 API 操作在用户当次授权后可以使用 token + HTTPS。token 由本机凭据存储提供给命令进程，不得输出、写入仓库或保存到 remote URL。
+GitHub PR、issue、merge、分支保护等 API 操作在用户当次授权后必须使用 Windows 凭据管理器目标 `github-yjp` 中的 token + HTTPS。token 由本机凭据存储提供给命令进程，不得输出、写入仓库或保存到 remote URL；不得误用其他 GitHub 账号或 token。
 
 ## 分支与合并政策
 

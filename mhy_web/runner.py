@@ -7,21 +7,21 @@ import os
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 import config as legacy_config
+from cryptography.fernet import Fernet
 
-from .db import connect, init_db
+from .db import connect, init_db, utcnow
 from .legacy_entry import RESULT_PREFIX
-from .notifier import event_from_account_row, route_event_notification, send_admin_daily_digest
+from .notifier import event_from_account_row, notification_not_before, route_event_notification, send_admin_daily_digest
 from .repository import (
     decrypt_account_credentials,
+    decrypt_cloud_tokens,
+    encrypt_cloud_tokens,
     finish_run_record,
     get_account_row,
     get_notification_settings_row,
@@ -74,14 +74,6 @@ def build_legacy_config(account: sqlite3.Row, credentials: dict[str, Any]) -> di
     return cfg
 
 
-def _write_secure_yaml(path: Path, data: dict[str, Any]) -> None:
-    path.write_text(yaml.dump(data, Dumper=yaml.Dumper, sort_keys=False), encoding="utf-8")
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
-
-
 def _extract_result(output: str) -> dict[str, Any]:
     marker_index = output.rfind(RESULT_PREFIX)
     if marker_index < 0:
@@ -93,14 +85,24 @@ def _extract_result(output: str) -> dict[str, Any]:
         return {"status_code": 1, "message": "legacy runtime 结果解析失败", "error_type": "failure"}
 
 
-def _persist_refreshed_credentials(conn: sqlite3.Connection, box: SecretBox, account_id: int, yaml_path: Path) -> bool:
-    if not yaml_path.exists():
-        return False
+def decrypt_account_state(result: dict[str, Any], state_key: str) -> dict[str, Any]:
+    token = result.get("account_state_enc")
+    if not token or not state_key:
+        return {}
     try:
-        data = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
+        raw = Fernet(state_key.encode("ascii")).decrypt(str(token).encode("ascii"))
+        state = json.loads(raw.decode("utf-8"))
     except Exception:
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def persist_account_state(conn: sqlite3.Connection, box: SecretBox, account_id: int, state: dict[str, Any]) -> bool:
+    """Persist mutable credential state exported by one explicit legacy execution."""
+    row = get_account_row(conn, account_id)
+    if not row:
         return False
-    account_cfg = data.get("account") or {}
+    account_cfg = state.get("account") or {}
     updates: dict[str, Any] = {}
     if account_cfg.get("cookie") and account_cfg.get("cookie") != "CookieError":
         updates["cn_cookie_enc"] = box.encrypt_secret(str(account_cfg["cookie"])) or ""
@@ -111,8 +113,29 @@ def _persist_refreshed_credentials(conn: sqlite3.Connection, box: SecretBox, acc
         # never persist that destructive cleanup over the web credential store.
         if account_cfg.get(key):
             updates[key] = str(account_cfg[key])
+
+    cloud_state = state.get("cloud_tokens")
+    if isinstance(cloud_state, dict):
+        existing_tokens = decrypt_cloud_tokens(box, row["cloud_tokens_enc_json"])
+        changed = False
+        for key in ("cn_genshin", "cn_zzz", "os_genshin"):
+            if key not in cloud_state:
+                continue
+            value = str(cloud_state.get(key) or "")
+            if value:
+                if existing_tokens.get(key) != value:
+                    existing_tokens[key] = value
+                    changed = True
+            elif key in existing_tokens:
+                existing_tokens.pop(key, None)
+                changed = True
+        if changed:
+            updates["cloud_tokens_enc_json"] = encrypt_cloud_tokens(box, existing_tokens)
+            updates["cloud_token_keys"] = ",".join(sorted(existing_tokens))
+
     if not updates:
         return False
+    updates["updated_at"] = utcnow()
     assignments = ", ".join(f"{key} = ?" for key in updates)
     conn.execute(f"UPDATE accounts SET {assignments} WHERE id = ?", (*updates.values(), account_id))
     return True
@@ -150,6 +173,8 @@ class RunnerManager:
             account = get_account_row(conn, account_id)
             if not account:
                 raise ValueError("账号不存在")
+            run_row = conn.execute("SELECT trigger_type FROM run_records WHERE id = ?", (run_id,)).fetchone()
+            trigger_type = run_row["trigger_type"] if run_row else "manual"
             credentials = decrypt_account_credentials(self.box, account)
             plaintext_secrets = [
                 credentials["cn_cookie"],
@@ -159,27 +184,35 @@ class RunnerManager:
             ]
             cfg = build_legacy_config(account, credentials)
 
-            with tempfile.TemporaryDirectory(prefix="mhy-run-") as tmpdir:
-                tmp_path = Path(tmpdir)
-                config_path = tmp_path / "config.yaml"
-                _write_secure_yaml(config_path, cfg)
-                env = os.environ.copy()
-                env["AutoMihoyoBBS_config_path"] = str(tmp_path)
-                env["PYTHONIOENCODING"] = "utf-8"
-                env.pop("GITHUB_ACTIONS", None)
-                proc = subprocess.run(
-                    [sys.executable, "-m", "mhy_web.legacy_entry"],
-                    cwd=self.repo_root,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=900,
-                )
-                combined_output = (proc.stdout or "") + "\n" + (proc.stderr or "")
-                result = _extract_result(combined_output)
-                _persist_refreshed_credentials(conn, self.box, account_id, config_path)
+            state_key = Fernet.generate_key().decode("ascii")
+            payload_json = json.dumps({"config": cfg, "state_key": state_key}, ensure_ascii=False)
+            env = os.environ.copy()
+            env.pop("AutoMihoyoBBS_config_path", None)
+            env["PYTHONIOENCODING"] = "utf-8"
+            env.pop("GITHUB_ACTIONS", None)
+            proc = subprocess.run(
+                [sys.executable, "-m", "mhy_web.legacy_entry"],
+                cwd=self.repo_root,
+                env=env,
+                input=payload_json,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=900,
+            )
+            combined_output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            result = _extract_result(combined_output)
+            account_state = decrypt_account_state(result, state_key)
+            if account_state:
+                state_account = account_state.get("account") or {}
+                state_cloud = account_state.get("cloud_tokens") or {}
+                plaintext_secrets.extend([
+                    state_account.get("cookie"),
+                    state_account.get("stoken"),
+                    *state_cloud.values(),
+                ])
+                persist_account_state(conn, self.box, account_id, account_state)
 
             status_code = int(result.get("status_code", 1))
             status = RUN_STATUS_MAP.get(status_code, "failed")
@@ -192,8 +225,12 @@ class RunnerManager:
                 status = "failed"
                 error_type = "failure"
 
+            output_for_record = combined_output
+            exported_state_token = result.get("account_state_enc")
+            if exported_state_token:
+                output_for_record = output_for_record.replace(str(exported_state_token), "[account-state-ciphertext]")
             safe_message = redact_text(str(result.get("message") or ""), plaintext_secrets)
-            safe_output = redact_text(combined_output, plaintext_secrets)[-4000:]
+            safe_output = redact_text(output_for_record, plaintext_secrets)[-4000:]
             duration_ms = int((time.monotonic() - started) * 1000)
             finish_run_record(
                 conn,
@@ -207,7 +244,7 @@ class RunnerManager:
             )
             update_account_run_state(conn, account_id, status, error_type)
 
-            if status in {"failed", "captcha", "success"}:
+            if trigger_type == "manual" and status in {"failed", "partial", "captcha", "success"}:
                 settings_row = get_notification_settings_row(conn)
                 event_type = "success" if status == "success" else ("captcha" if status == "captcha" else ("credential_expired" if error_type == "credential_expired" else "failure"))
                 event = event_from_account_row(
@@ -216,6 +253,7 @@ class RunnerManager:
                     module="legacy_signin",
                     message=safe_message or ("签到成功。" if status == "success" else "签到失败，需要手动处理。"),
                 )
+                not_before = notification_not_before(timezone_name=self.settings.schedule_timezone)
                 route_event_notification(
                     conn,
                     self.box,
@@ -223,8 +261,15 @@ class RunnerManager:
                     settings=settings_row,
                     event=event,
                     env_smtp_password=self.settings.smtp_password,
+                    not_before=not_before,
                 )
-                send_admin_daily_digest(conn, self.box, settings=settings_row, env_smtp_password=self.settings.smtp_password)
+                send_admin_daily_digest(
+                    conn,
+                    self.box,
+                    settings=settings_row,
+                    env_smtp_password=self.settings.smtp_password,
+                    not_before=not_before,
+                )
             conn.commit()
         except Exception as exc:
             duration_ms = int((time.monotonic() - started) * 1000)

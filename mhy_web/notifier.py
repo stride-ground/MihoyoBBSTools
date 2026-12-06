@@ -5,10 +5,15 @@ from __future__ import annotations
 import smtplib
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from email.message import EmailMessage
 
+import pytz
+
 from .db import utcnow
+
+MAIL_START_HOUR = 8
+MAIL_START_MINUTE = 45
 from .security import SecretBox, mask_identifier
 
 
@@ -21,6 +26,39 @@ class NotificationEvent:
     module: str
     message: str
     suggested_action: str = "请登录签到平台查看详情。"
+
+
+def _aware_utc(now: datetime | None) -> datetime:
+    if now is None:
+        return datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=timezone.utc)
+    return now.astimezone(timezone.utc)
+
+
+def _mail_start_local(day, tz) -> datetime:
+    naive = datetime.combine(day, time(MAIL_START_HOUR, MAIL_START_MINUTE))
+    localize = getattr(tz, "localize", None)
+    if localize:
+        return localize(naive)
+    return naive.replace(tzinfo=tz)
+
+
+def notification_window_open(now: datetime | None = None, *, timezone_name: str = "Asia/Shanghai") -> bool:
+    now_utc = _aware_utc(now)
+    tz = pytz.timezone(timezone_name)
+    local_now = now_utc.astimezone(tz)
+    return local_now >= _mail_start_local(local_now.date(), tz)
+
+
+def notification_not_before(now: datetime | None = None, *, timezone_name: str = "Asia/Shanghai") -> str:
+    """Return the earliest UTC time when a sign-in notification may be sent."""
+    now_utc = _aware_utc(now)
+    tz = pytz.timezone(timezone_name)
+    local_now = now_utc.astimezone(tz)
+    earliest = _mail_start_local(local_now.date(), tz)
+    chosen = local_now if local_now >= earliest else earliest
+    return chosen.astimezone(timezone.utc).isoformat()
 
 
 def _event_enabled_on_account(account: sqlite3.Row, event_type: str) -> bool:
@@ -39,10 +77,13 @@ def _event_enabled_for_admin(settings: sqlite3.Row, event_type: str) -> bool:
         "captcha": "admin_notify_on_captcha",
         "credential_expired": "admin_notify_on_credential_expired",
     }
+    column = mapping.get(event_type)
+    if not column:
+        return False
     return bool(
         settings["admin_notify_enabled"]
         and settings["admin_notify_email"]
-        and settings[mapping.get(event_type, "admin_notify_on_failure")]
+        and settings[column]
     )
 
 
@@ -51,7 +92,11 @@ def _recently_sent(conn: sqlite3.Connection, account_id: int | None, event_type:
     row = conn.execute(
         """
         SELECT id FROM notification_events
-        WHERE account_id IS ? AND event_type = ? AND recipient = ? AND status = 'sent' AND created_at >= ?
+        WHERE account_id IS ? AND event_type = ? AND recipient = ?
+          AND (
+            status = 'queued'
+            OR (status = 'sent' AND COALESCE(processed_at, created_at) >= ?)
+          )
         LIMIT 1
         """,
         (account_id, event_type, recipient, cutoff),
@@ -66,13 +111,21 @@ def _record_notification(
     recipient: str,
     status: str,
     error: str | None = None,
+    *,
+    subject: str = "",
+    body: str = "",
+    not_before: str | None = None,
+    processed_at: str | None = None,
 ) -> None:
     conn.execute(
         """
-        INSERT INTO notification_events(account_id, event_type, recipient, status, error_message_safe, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO notification_events(
+            account_id, event_type, recipient, status, error_message_safe,
+            subject, body, not_before, processed_at, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (account_id, event_type, recipient, status, error, utcnow()),
+        (account_id, event_type, recipient, status, error, subject, body, not_before, processed_at, utcnow()),
     )
 
 
@@ -162,11 +215,14 @@ def route_event_notification(
     settings: sqlite3.Row,
     event: NotificationEvent,
     env_smtp_password: str | None = None,
+    not_before: str | None = None,
 ) -> dict[str, str]:
-    """Send account/admin notifications and record delivery attempts.
+    """Route account/admin notifications and record delivery attempts.
 
-    Returns recipient -> status. Missing configuration is reported as skipped rather
-    than raising so sign-in execution is never hidden by notification failure.
+    When ``not_before`` is provided, each recipient becomes one persistent queued
+    email instead of an immediate SMTP attempt. Missing configuration is reported
+    as skipped rather than raising so sign-in execution is never hidden by
+    notification failure.
     """
     recipients: list[tuple[str, bool]] = []
     if account is not None and _event_enabled_on_account(account, event.event_type):
@@ -181,7 +237,7 @@ def route_event_notification(
             _record_notification(conn, event.account_id, event.event_type, recipient, "skipped", "SMTP 未配置")
         return {recipient: "skipped" for recipient, _ in recipients}
 
-    password = smtp_password_for_settings(box, settings, env_smtp_password)
+    password: str | None = None
     results: dict[str, str] = {}
     for recipient, for_admin in recipients:
         if _recently_sent(conn, event.account_id, event.event_type, recipient, int(settings["rate_limit_minutes"])):
@@ -189,6 +245,21 @@ def route_event_notification(
             results[recipient] = "rate_limited"
             continue
         subject, body = build_event_message(event, for_admin=for_admin)
+        if not_before:
+            _record_notification(
+                conn,
+                event.account_id,
+                event.event_type,
+                recipient,
+                "queued",
+                subject=subject,
+                body=body,
+                not_before=not_before,
+            )
+            results[recipient] = "queued"
+            continue
+        if password is None:
+            password = smtp_password_for_settings(box, settings, env_smtp_password)
         try:
             send_email(
                 host=settings["smtp_host"],
@@ -203,12 +274,97 @@ def route_event_notification(
             )
         except Exception as exc:
             safe_error = exc.__class__.__name__
-            _record_notification(conn, event.account_id, event.event_type, recipient, "failed", safe_error)
+            _record_notification(
+                conn,
+                event.account_id,
+                event.event_type,
+                recipient,
+                "failed",
+                safe_error,
+                subject=subject,
+                body=body,
+                processed_at=utcnow(),
+            )
             results[recipient] = "failed"
         else:
-            _record_notification(conn, event.account_id, event.event_type, recipient, "sent")
+            _record_notification(
+                conn,
+                event.account_id,
+                event.event_type,
+                recipient,
+                "sent",
+                subject=subject,
+                body=body,
+                processed_at=utcnow(),
+            )
             results[recipient] = "sent"
     return results
+
+
+def process_due_notifications(
+    conn: sqlite3.Connection,
+    box: SecretBox,
+    *,
+    settings: sqlite3.Row,
+    env_smtp_password: str | None = None,
+    now: datetime | None = None,
+    limit: int = 1,
+) -> int:
+    """Send up to ``limit`` due queued emails and update their persistent rows."""
+    now_dt = _aware_utc(now)
+    now_utc = now_dt.isoformat()
+    rows = conn.execute(
+        """
+        SELECT * FROM notification_events
+        WHERE status = 'queued' AND not_before IS NOT NULL AND not_before <= ?
+        ORDER BY not_before, id
+        LIMIT ?
+        """,
+        (now_utc, max(1, limit)),
+    ).fetchall()
+    if not rows:
+        return 0
+    password = smtp_password_for_settings(box, settings, env_smtp_password)
+    processed = 0
+    for row in rows:
+        try:
+            send_email(
+                host=settings["smtp_host"],
+                port=int(settings["smtp_port"]),
+                username=settings["smtp_username"],
+                password=password,
+                use_tls=bool(settings["smtp_use_tls"]),
+                sender=settings["smtp_from"],
+                recipient=row["recipient"],
+                subject=row["subject"],
+                body=row["body"],
+            )
+        except Exception as exc:
+            conn.execute(
+                "UPDATE notification_events SET status = 'failed', error_message_safe = ?, processed_at = ? WHERE id = ?",
+                (exc.__class__.__name__, now_utc, row["id"]),
+            )
+        else:
+            conn.execute(
+                "UPDATE notification_events SET status = 'sent', error_message_safe = NULL, processed_at = ? WHERE id = ?",
+                (now_utc, row["id"]),
+            )
+        processed += 1
+    return processed
+
+
+def latest_notification_attempt_at(conn: sqlite3.Connection) -> datetime | None:
+    row = conn.execute(
+        """
+        SELECT processed_at FROM notification_events
+        WHERE processed_at IS NOT NULL AND status IN ('sent', 'failed')
+        ORDER BY processed_at DESC, id DESC
+        LIMIT 1
+        """,
+    ).fetchone()
+    if not row or not row["processed_at"]:
+        return None
+    return datetime.fromisoformat(row["processed_at"]).astimezone(timezone.utc)
 
 
 def event_from_account_row(account: sqlite3.Row, *, event_type: str, module: str, message: str) -> NotificationEvent:
@@ -228,6 +384,7 @@ def send_admin_daily_digest(
     *,
     settings: sqlite3.Row,
     env_smtp_password: str | None = None,
+    not_before: str | None = None,
 ) -> str:
     """Send at most one admin digest per day when digest is enabled."""
     recipient = settings["admin_notify_email"]
@@ -260,14 +417,27 @@ def send_admin_daily_digest(
         + ("需要关注：" + nl + nl.join(failures) if failures else "没有失败或验证码事件。")
         + nl + nl + "本邮件不包含 Cookie、SToken、Token 或完整请求头。"
     )
+    subject = "米游社签到每日摘要"
+    if not_before:
+        _record_notification(
+            conn,
+            None,
+            "digest",
+            recipient,
+            "queued",
+            subject=subject,
+            body=body,
+            not_before=not_before,
+        )
+        return "queued"
     try:
         send_email(
             host=settings["smtp_host"], port=int(settings["smtp_port"]), username=settings["smtp_username"],
             password=smtp_password_for_settings(box, settings, env_smtp_password), use_tls=bool(settings["smtp_use_tls"]),
-            sender=settings["smtp_from"], recipient=recipient, subject="米游社签到每日摘要", body=body,
+            sender=settings["smtp_from"], recipient=recipient, subject=subject, body=body,
         )
     except Exception as exc:
-        _record_notification(conn, None, "digest", recipient, "failed", exc.__class__.__name__)
+        _record_notification(conn, None, "digest", recipient, "failed", exc.__class__.__name__, subject=subject, body=body, processed_at=utcnow())
         return "failed"
-    _record_notification(conn, None, "digest", recipient, "sent")
+    _record_notification(conn, None, "digest", recipient, "sent", subject=subject, body=body, processed_at=utcnow())
     return "sent"

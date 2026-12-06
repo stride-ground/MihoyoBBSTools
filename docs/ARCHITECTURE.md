@@ -18,9 +18,11 @@ mhy_web/
   repository.py    账号、通知设置、运行记录持久化
   auth.py          session、角色检查和 CSRF
   users.py         Web 登录用户、密码哈希和 admin/user 角色
-  notifier.py      SMTP 邮件发送与通知路由
+  notifier.py      SMTP 邮件发送、通知路由、持久化邮件队列与静音窗口
   runner.py        legacy runtime 串行执行适配
-  legacy_entry.py  子进程入口，把 legacy 结果转成结构化 JSON
+  scheduler.py     每日自动签到调度、一次重试编排和邮件节拍投递
+  legacy_entry.py  子进程入口，用显式上下文执行 legacy 并返回结构化结果
+  legacy_import.py legacy YAML 配置到加密 SQLite 账号模型的转换与导入
   static/          无构建步骤的原生 HTML/CSS/JS 管理台
 ```
 
@@ -41,21 +43,46 @@ UI/API plaintext input
 ### 签到执行
 
 ```text
-手动触发 API
+手动触发 API 或自动调度入队
   -> RunnerManager 单 worker 串行执行
   -> 读取账号并解密到内存
-  -> 组装 legacy config
-  -> 写入短期临时 config.yaml
-  -> 子进程执行 mhy_web.legacy_entry
-  -> 解析结构化结果
-  -> 回读可能被 legacy 刷新的凭据并重新加密保存
-  -> 删除临时目录
+  -> 组装单个账号的显式 legacy execution context
+  -> 通过子进程 stdin 传入 JSON 上下文；不写临时 config.yaml
+  -> 子进程用该上下文初始化 legacy runtime，并禁止 legacy save_config 落盘
+  -> 子进程把结构化结果和一次性密钥加密的账号凭据状态返回 stdout
+  -> 父进程解密状态、筛选可回写字段并重新以 enc:v1: 保存
   -> 写 run_records / accounts.last_status
-  -> 按事件类型发送用户简版邮件和管理员详版邮件
-  -> 需要时发送滚动 24 小时管理员摘要
+  -> 手动运行时按事件类型把用户简版邮件和管理员详版邮件写入持久化通知队列
 ```
 
-临时 YAML 是第一阶段兼容层，不是长期凭据存储。后续应把 legacy runtime 重构为显式账号上下文，消除明文落盘。
+自动调度数据流：
+
+```text
+SigninScheduler 后台线程
+  -> 每日 04:30-06:00（半开区间）为启用账号规划 90 个分钟格
+  -> 分钟格顺序按日期/波次/账号 ID 确定性伪随机分配，秒级微扰为 20-39 秒
+  -> 到点后以 trigger_type=schedule 进入 RunnerManager 串行队列
+  -> credential_expired/captcha 直接标记最终失败；failure/partial 视为可重试
+  -> 可重试失败在 06:30-08:30（半开区间）分配一个重试分钟格
+  -> 重试成功则取消失败后果；重试失败或明确账号问题才生成通知
+  -> 通知写入 notification_events 的 queued 行，最早 08:45 后每分钟最多投递一封
+```
+
+调度器仍然只调用 RunnerManager，不绕过 legacy runtime 串行约束。手动运行产生的事件邮件同样进入 08:45 静音窗口队列；管理员显式发送的 SMTP 测试邮件仍立即发送。
+
+### legacy 配置转换
+
+```text
+legacy config.yaml
+  -> scripts/import_legacy_config.py、Web UI 批量导入或 mhy_web.legacy_import
+  -> safe_load 并升级 version 13-16 的配置形状
+  -> Cookie/SToken/云游戏 Token 进入 CredentialsIn
+  -> 任务开关使用允许列表复制到非密文 task_config，未知字段和秘密字段不复制
+  -> create/update 时统一经 SecretBox 加密入库
+  -> CLI/Web 响应只输出账号 ID、展示名、动作、字段存在性和警告，不输出秘密值
+```
+
+legacy runtime 内部仍使用全局 `config.config`；当前完成的是进程边界显式上下文和明文临时 YAML 消除，不代表 legacy 内部已经并发安全。
 
 ## 审计与归属
 
@@ -71,14 +98,17 @@ UI/API plaintext input
 - 同时拥有数据库和密钥等价于拥有全部账号会话，因此二者必须分开备份和授权。
 - SMTP 密码使用同一加密机制；优先推荐环境变量。
 - 邮件和运行记录只保存脱敏错误摘要，不保存完整 Cookie/Token。
+- FastAPI 请求校验错误会移除 Pydantic error 中的原始 `input` 值，避免非法请求把秘密内容反射回 API 响应。
+- Web UI 批量 YAML 导入只在请求内存中解析文件，不写服务端明文临时文件；批量 API 按提交顺序逐项处理，单项失败不阻止后续项。
 
 ## 并发约束
 
-legacy runtime 依赖全局 `config.config` 和 `config.config_Path`。在重构完成前：
+legacy runtime 内部仍依赖全局 `config.config`。虽然进程边界已经改为显式上下文，在 legacy 内部彻底去全局化之前：
 
 - 只允许一个签到 worker；
 - 不允许并发执行多个账号；
-- Web API 可以并发接收请求，但实际签到进入串行队列。
+- Web API 可以并发接收请求，但实际签到进入串行队列；
+- 自动调度器只负责到点入队、重试编排和邮件节拍，不并行执行签到。
 
 ## 技术选择
 
