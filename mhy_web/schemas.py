@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
 def default_task_config() -> dict[str, Any]:
@@ -272,3 +272,37 @@ class SchedulerStatusOut(BaseModel):
     status_counts: dict[str, int]
     jobs: list[ScheduleJobOut]
     last_error: str
+
+
+class LegacyYamlImportItemIn(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    display_name: str = Field(min_length=1, max_length=80)
+    content: str = Field(min_length=1, max_length=256 * 1024)
+
+    @field_validator("content")
+    @classmethod
+    def content_utf8_size_within_limit(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 256 * 1024:
+            raise ValueError("单个 YAML 文件不能超过 256 KiB")
+        return value
+
+
+class LegacyYamlBatchImportIn(BaseModel):
+    update_existing: bool = False
+    items: list[LegacyYamlImportItemIn] = Field(min_length=1, max_length=50)
+
+
+class LegacyYamlImportItemOut(BaseModel):
+    filename: str
+    display_name: str
+    status: Literal["created", "updated", "failed"]
+    account_id: int | None = None
+    warnings: list[str] = Field(default_factory=list)
+    error: str | None = None
+
+
+class LegacyYamlBatchImportOut(BaseModel):
+    total: int
+    succeeded: int
+    failed: int
+    results: list[LegacyYamlImportItemOut]

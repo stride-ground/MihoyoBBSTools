@@ -86,3 +86,7 @@ summary { cursor: pointer; font-weight: 700; color: #334155; }
 .task-children { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px 12px; margin-left: 24px; }
 .task-children label { flex-direction: row; align-items: center; gap: 8px; margin-bottom: 2px; }
 .task-children input:disabled + span, .task-children label:has(input:disabled) { color: #94a3b8; }
+.file-input-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
+.import-overwrite { margin-top: 10px; color: #92400e; font-weight: 650; }
+.import-overwrite input { width: auto; }
+.legacy-name-input { min-width: 180px; }

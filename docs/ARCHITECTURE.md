@@ -74,12 +74,12 @@ SigninScheduler 后台线程
 
 ```text
 legacy config.yaml
-  -> scripts/import_legacy_config.py 或 mhy_web.legacy_import
+  -> scripts/import_legacy_config.py、Web UI 批量导入或 mhy_web.legacy_import
   -> safe_load 并升级 version 13-16 的配置形状
   -> Cookie/SToken/云游戏 Token 进入 CredentialsIn
   -> 任务开关使用允许列表复制到非密文 task_config，未知字段和秘密字段不复制
   -> create/update 时统一经 SecretBox 加密入库
-  -> CLI 只输出账号 ID、展示名、字段存在性和警告，不输出秘密值
+  -> CLI/Web 响应只输出账号 ID、展示名、动作、字段存在性和警告，不输出秘密值
 ```
 
 legacy runtime 内部仍使用全局 `config.config`；当前完成的是进程边界显式上下文和明文临时 YAML 消除，不代表 legacy 内部已经并发安全。
@@ -98,6 +98,8 @@ legacy runtime 内部仍使用全局 `config.config`；当前完成的是进程�
 - 同时拥有数据库和密钥等价于拥有全部账号会话，因此二者必须分开备份和授权。
 - SMTP 密码使用同一加密机制；优先推荐环境变量。
 - 邮件和运行记录只保存脱敏错误摘要，不保存完整 Cookie/Token。
+- FastAPI 请求校验错误会移除 Pydantic error 中的原始 `input` 值，避免非法请求把秘密内容反射回 API 响应。
+- Web UI 批量 YAML 导入只在请求内存中解析文件，不写服务端明文临时文件；批量 API 按提交顺序逐项处理，单项失败不阻止后续项。
 
 ## 并发约束
 

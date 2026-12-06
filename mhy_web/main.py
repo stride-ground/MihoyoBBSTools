@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Iterator
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
-from fastapi.responses import FileResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -37,6 +39,7 @@ from .repository import (
     validate_account_credentials,
     validate_display_name_available,
 )
+from .legacy_import import convert_legacy_config, import_legacy_account, parse_legacy_config_text
 from .qr_login import complete_cookies, create_qr, format_cookie, new_device_id, query_qr
 from .runner import RunnerManager
 from .scheduler import SigninScheduler
@@ -46,6 +49,9 @@ from .schemas import (
     AccountPatchIn,
     AuditLogOut,
     CredentialValidationOut,
+    LegacyYamlBatchImportIn,
+    LegacyYamlBatchImportOut,
+    LegacyYamlImportItemOut,
     LoginIn,
     LoginOut,
     NotificationEventOut,
@@ -106,6 +112,19 @@ def create_app(
             _app.state.runner.shutdown()
 
     app = FastAPI(title="MihoyoBBSTools Community", version="0.1.0", lifespan=lifespan)
+
+    def strip_validation_inputs(value):
+        if isinstance(value, dict):
+            return {key: strip_validation_inputs(item) for key, item in value.items() if key != "input"}
+        if isinstance(value, list):
+            return [strip_validation_inputs(item) for item in value]
+        return value
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        sanitized = strip_validation_inputs(exc.errors())
+        return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, content=jsonable_encoder({"detail": sanitized}))
+
     app.add_middleware(
         SessionMiddleware,
         secret_key=settings.session_secret,
@@ -206,6 +225,88 @@ def create_app(
         account = get_account(conn, box, account_id)
         assert account is not None
         return account
+
+    @app.post("/api/accounts/import-legacy", response_model=LegacyYamlBatchImportOut)
+    def api_import_legacy_yaml(
+        payload: LegacyYamlBatchImportIn,
+        request: Request,
+        conn: sqlite3.Connection = Depends(get_db),
+        actor: str = Depends(require_auth),
+        _: None = Depends(require_csrf),
+    ) -> LegacyYamlBatchImportOut:
+        results: list[LegacyYamlImportItemOut] = []
+        for item in payload.items:
+            display_name = canonical_display_name(item.display_name)
+            savepoint = "legacy_import_item"
+            try:
+                conn.execute(f"SAVEPOINT {savepoint}")
+                data = parse_legacy_config_text(item.content)
+                conversion = convert_legacy_config(data, display_name)
+                imported = import_legacy_account(
+                    conn,
+                    box,
+                    conversion,
+                    update_existing=payload.update_existing,
+                    created_by=actor,
+                )
+                conn.execute(f"RELEASE {savepoint}")
+            except Exception as exc:
+                try:
+                    conn.execute(f"ROLLBACK TO {savepoint}")
+                    conn.execute(f"RELEASE {savepoint}")
+                except sqlite3.Error:
+                    pass
+                generic_error = "转换或写入失败；请检查文件内容和数据库状态"
+                safe_error_prefixes = ("YAML 解析失败", "legacy 配置不是", "暂不支持转换", "同名账号已存在", "账号展示名")
+                error = str(exc) if isinstance(exc, ValueError) and str(exc).startswith(safe_error_prefixes) else generic_error
+                results.append(
+                    LegacyYamlImportItemOut(
+                        filename=item.filename,
+                        display_name=display_name,
+                        status="failed",
+                        error=error,
+                    )
+                )
+                add_audit_log(
+                    conn,
+                    actor=actor,
+                    action="account.import_legacy.failed",
+                    ip=client_ip(request),
+                    detail={"filename": item.filename, "display_name": display_name, "error_type": exc.__class__.__name__},
+                )
+                continue
+
+            results.append(
+                LegacyYamlImportItemOut(
+                    filename=item.filename,
+                    display_name=display_name,
+                    status=imported.action,
+                    account_id=imported.account_id,
+                    warnings=imported.warnings,
+                )
+            )
+            add_audit_log(
+                conn,
+                actor=actor,
+                action="account.import_legacy",
+                target_type="account",
+                target_id=str(imported.account_id),
+                ip=client_ip(request),
+                detail={
+                    "filename": item.filename,
+                    "display_name": display_name,
+                    "action": imported.action,
+                    "warning_count": len(imported.warnings),
+                },
+            )
+
+        succeeded = sum(1 for item in results if item.status in {"created", "updated"})
+        return LegacyYamlBatchImportOut(
+            total=len(results),
+            succeeded=succeeded,
+            failed=len(results) - succeeded,
+            results=results,
+        )
 
     @app.get("/api/accounts/{account_id}", response_model=AccountOut)
     def api_get_account(

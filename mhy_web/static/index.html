@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>米游社签到管理</title>
-  <link rel="stylesheet" href="/static/styles.css?v=scheduler-1">
+  <link rel="stylesheet" href="/static/styles.css?v=legacy-import-1">
 </head>
 <body>
   <main class="shell">
@@ -215,6 +215,37 @@
             </form>
           </section>
         </div>
+
+        <section class="card" id="legacyImportCard">
+          <div class="section-title">
+            <h2>YAML 转换导入</h2>
+            <span class="badge off">批量 · 逐项处理</span>
+          </div>
+          <p class="method-hint">选择一个或多个 legacy <code>config.yaml</code> 文件。浏览器读取后会先列出文件，你可以逐个修改展示名；提交后服务端按顺序逐项转换并加密入库，不会在服务器写入明文 YAML 文件。每次最多 50 个文件，单个文件最大 256 KiB。失败项会保留在列表中，可修改展示名后重新提交。</p>
+          <input id="legacyYamlFiles" class="file-input-hidden" type="file" accept=".yaml,.yml,text/yaml,text/plain" multiple>
+          <div class="actions">
+            <button type="button" id="chooseLegacyYamlFiles">选择 YAML 文件</button>
+            <button type="button" id="startLegacyImport" disabled>开始转换导入</button>
+            <button type="button" id="clearLegacyImport" class="secondary">清空列表</button>
+          </div>
+          <label class="checkline import-overwrite">
+            <input id="legacyImportOverwrite" type="checkbox"> 覆盖同名账号（危险：legacy 文件中缺失或清空的凭据字段会清除旧值）
+          </label>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>文件</th>
+                  <th>展示名</th>
+                  <th>处理结果</th>
+                </tr>
+              </thead>
+              <tbody id="legacyImportRows">
+                <tr><td colspan="3">还没有选择 YAML 文件。</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
       </div>
 
 
@@ -222,6 +253,6 @@
 
     <div id="toast" class="toast hidden"></div>
   </main>
-  <script src="/static/app.js?v=scheduler-1" defer></script>
+  <script src="/static/app.js?v=legacy-import-1" defer></script>
 </body>
 </html>

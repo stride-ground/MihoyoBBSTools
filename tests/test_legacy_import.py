@@ -119,7 +119,7 @@ def test_import_legacy_account_requires_explicit_update_existing(tmp_path):
     changed_data["account"]["cookie"] = "cookie_token_v2=new;"
     changed_data["games"]["cn"]["retries"] = 1
     second = convert_legacy_config(changed_data, "同名账号")
-    with pytest.raises(ValueError, match="update-existing"):
+    with pytest.raises(ValueError, match="显式允许更新既有账号"):
         import_legacy_account(conn, box, second)
 
     updated = import_legacy_account(conn, box, second, update_existing=True)

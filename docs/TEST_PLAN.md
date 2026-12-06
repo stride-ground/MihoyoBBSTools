@@ -72,6 +72,13 @@
    - Cookie/SToken/云游戏 Token 加密入库，非密文 task_config 不包含秘密字段或未知自定义字段；
    - 同名导入默认拒绝，显式 update 后缺失凭据不会保留陈旧秘密；
    - CLI dry-run 不写数据库、不需要密钥，真实导入输出不打印秘密。
+12. Web UI legacy YAML 批量导入
+   - 签到管理页包含 YAML 转换导入入口、批量文件选择、覆盖确认和逐项结果区域；
+   - 批量 API 需要登录和 CSRF，限制每批 50 个文件、单个文件 256 KiB UTF-8；
+   - 服务端按提交顺序逐项处理，前项创建会影响后项同名判断，单项失败不阻止后续项；
+   - created/updated/failed 逐项返回，默认拒绝同名覆盖，显式 update 后替换凭据；
+   - API 响应和审计日志不包含 YAML 原文、Cookie、SToken 或 Token；
+   - YAML 解析错误不回显原文片段，FastAPI 422 校验错误不反射原始 input。
 
 ## 需要人工/真实环境验证的场景
 

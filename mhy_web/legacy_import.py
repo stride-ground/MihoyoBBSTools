@@ -30,13 +30,21 @@ class LegacyImportResult:
     warnings: list[str]
 
 
-def load_legacy_config_file(path: str | Path) -> dict[str, Any]:
-    """Load one legacy YAML file without mutating it."""
-    config_path = Path(path)
-    data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+def parse_legacy_config_text(text: str) -> dict[str, Any]:
+    """Parse legacy YAML text without echoing parser snippets that may contain secrets."""
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ValueError("YAML 解析失败；请检查文件格式") from exc
     if not isinstance(data, dict):
         raise ValueError("legacy 配置不是有效的 YAML 对象")
     return data
+
+
+def load_legacy_config_file(path: str | Path) -> dict[str, Any]:
+    """Load one legacy YAML file without mutating it."""
+    config_path = Path(path)
+    return parse_legacy_config_text(config_path.read_text(encoding="utf-8"))
 
 
 def normalize_legacy_config(data: dict[str, Any]) -> dict[str, Any]:
@@ -46,7 +54,7 @@ def normalize_legacy_config(data: dict[str, Any]) -> dict[str, Any]:
     normalized = deepcopy(data)
     version = normalized.get("version")
     if version not in {13, 14, 15, 16}:
-        raise ValueError(f"暂不支持转换 version={version!r} 的 legacy 配置")
+        raise ValueError("暂不支持转换该版本的 legacy 配置")
     if version == 13:
         normalized["version"] = 14
         device = normalized.setdefault("device", {})
@@ -206,7 +214,7 @@ def import_legacy_account(
     existing_id = _find_account_by_display_name(conn, payload.display_name)
     if existing_id is not None:
         if not update_existing:
-            raise ValueError("同名账号已存在；如确认覆盖凭据、设备和任务配置，请使用 --update-existing")
+            raise ValueError("同名账号已存在；如确认覆盖凭据、设备和任务配置，请显式允许更新既有账号")
         update_account(
             conn,
             box,
