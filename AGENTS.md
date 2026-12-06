@@ -13,7 +13,7 @@
 >
 > ⚠️ **远端传输约定**（Remote Transport Policy）
 > 记录于 2026-12-05。
-> 约定：Git clone/fetch/pull/push 使用 SSH；本仓库使用 OpenSSH alias `github-yjp`；PR/API/分支保护等非 Git transport 操作如获授权，可使用 token + HTTPS。
+> 约定：Git clone/fetch/pull/push 使用 SSH；本仓库使用 OpenSSH alias `github-yjp`；PR/API/分支保护等非 Git transport 操作如获授权，必须使用 Windows 凭据管理器目标 `github-yjp` 中的 token + HTTPS，不使用其他 GitHub 账号或 token。
 > 修改约定请直接编辑本行；详细规则见 [GIT_GOVERNANCE](docs/GIT_GOVERNANCE.md)。
 <!-- CONSTRAINTS:END -->
 
