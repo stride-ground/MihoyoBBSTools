@@ -2,7 +2,7 @@
 
 ## 当前阶段
 
-- 阶段：阶段 1 MVP、阶段 2 扫码登录核心闭环、阶段 3 邮件通知/行为审计/账号归属提示均已合入主干；阶段 4 自动调度、阶段 5 显式执行上下文/legacy 配置转换，以及阶段 5 补充的 Web UI 批量 YAML 导入已在短期分支完成，等待审核、统一冒烟测试与合入。
+- 阶段：阶段 1 MVP、阶段 2 扫码登录核心闭环、阶段 3 邮件通知/行为审计/账号归属提示均已合入主干；阶段 4 自动调度、阶段 5 显式执行上下文/legacy 配置转换，以及阶段 5 补充的 Web UI 批量 YAML 导入已在短期分支完成并通过本地统一冒烟，等待审核与合入；真实每日调度窗口仍需合入后观察。
 - 当前开发分支：`feature/execution-context`（基于 `feature/auto-scheduler`）。
 - 主干分支：`master`。
 - 本文件只记录仓库/人工控制状态和带时间戳的历史验证观察；CI、远端分支保护、open PR 等外部可变事实需要现场查询。
@@ -56,6 +56,20 @@
 
 ## 验证快照（本地历史观察，不代表 CI 当前状态）
 
+时间：2026-12-06 11:52（Asia/Shanghai），本机 Windows 工作区；冒烟服务使用临时隔离 SQLite 数据库和临时密钥，未直接写真实 `data/mhy.db`。
+
+- `uv run pytest`：77 passed。
+- `uv run python -m compileall -q mhy_web scripts main.py`：通过。
+- `node --check mhy_web/static/app.js`：通过。
+- `uv run python scripts/check_secrets.py`：通过。
+- `git diff --check`：通过。
+- Web UI 批量导入 smoke：管理员登录后可见“YAML 转换导入”；注入 2 个有效 YAML 和 1 个损坏 YAML 后，服务端按顺序处理，2 个创建成功、损坏项只返回通用 YAML 解析失败且后续项继续；同名重复项默认拒绝，显式勾选覆盖并确认后按替换语义更新；失败项保留且展示名仍可编辑。
+- 上述浏览器/API/审计/隔离 SQLite 检查：账号凭据字段均为 `enc:v1:`；页面、`/api/accounts`、审计 API/数据库和服务端日志未发现受跟踪的测试秘密明文；未在临时目录或仓库 `config/` 下生成明文 YAML。
+- `/admin` 调度状态 smoke：调度器显示运行中、时区 `Asia/Shanghai`；因观察时间不在每日签到窗口内，当日没有调度任务和通知队列条目，该结果不能替代真实每日窗口观察。
+- 真实 legacy YAML 转换 smoke：使用用户提供的 4 个 version 13 配置文件在隔离服务中批量转换，4 个账号全部创建成功；均按文件内容正确标记缺少完整 SToken/stuid/mid；响应、账号 API、审计、`task_config_json`、SQLite 原始字节和服务端日志均未发现这 4 个受跟踪真实秘密明文。
+- 真实手动签到 smoke：从上述隔离转换结果中选择 1 个真实账号手动运行，最终状态 `success`，耗时约 24.3 秒；运行记录未发现明文秘密或 Fernet 密文，`account_state_enc` 仅保留脱敏占位符；未发生凭据明文变化，因此本次没有验证到真实的凭据刷新回写。
+- 冒烟中发现隐藏 file input 在浏览器辅助功能树里额外暴露系统 “Choose Files” 按钮；已为该 input 增加 `aria-hidden="true"` / `tabindex="-1"` 并复验重复入口消失。原生操作系统文件选择器仍未经人工手动操作验证；本次多文件内容是通过浏览器 DOM/API 注入或以 JSON 请求提交。
+
 时间：2026-12-05，本机 Windows 工作区。
 
 - `uv run pytest`：77 passed。
@@ -80,11 +94,11 @@
 
 - legacy runtime 内部仍使用全局 `config.config`，签到串行约束不能解除；本阶段只完成进程边界显式上下文和明文临时 YAML 消除。
 - 04:30-06:00 半开窗口最多 90 个账号分钟格；超出容量会显式标记 `slot_exhausted`，不满足更大账号规模。
-- 自动调度、新执行上下文和 Web UI 批量导入尚未经过真实浏览器/米哈游账号端到端验证；用户要求等待授权后统一冒烟测试。
+- 自动调度、新执行上下文和 Web UI 批量导入已完成本地统一冒烟；但真实每日自动调度窗口、真实凭据刷新回写、真实邮件事件投递和原生操作系统文件选择器仍未验证。4 个真实 legacy YAML 均缺少完整 SToken/stuid/mid，真实手动签到只覆盖了其中 1 个账号的国服游戏签到。
 - `docs/GOVERNANCE_COVERAGE.json` 仍是未完成的机器审核骨架，不应解释为治理覆盖已完成。
 
 ## 下一步
 
-1. 等待用户授权统一冒烟测试：重点覆盖 Web UI 批量 YAML 选择/改名/导入/失败重试、legacy CLI dry-run/导入、手动签到、凭据刷新回写、自动调度状态和非密文存储检查。
-2. 冒烟通过后审核并合入 `feature/execution-context`（包含 `feature/auto-scheduler` 基础）；合并后观察至少一个真实每日窗口。
-3. 后续再评估 legacy 内部彻底去全局化和云游戏 Token 辅助；二者都不应默认批准。
+1. 清理或按用户要求保留本次冒烟临时隔离数据库/密钥，然后审核 `feature/execution-context`（包含 `feature/auto-scheduler` 基础）。
+2. 用户明确授权后 push/开 PR/合入；合并后观察至少一个真实每日调度窗口、一次真实凭据刷新回写和一次真实事件邮件投递。
+3. 后续再评估 legacy 内部彻底去全局化、原生文件选择器人工验证和云游戏 Token 辅助；二者都不应默认批准。

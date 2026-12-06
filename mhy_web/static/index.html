@@ -222,7 +222,7 @@
             <span class="badge off">批量 · 逐项处理</span>
           </div>
           <p class="method-hint">选择一个或多个 legacy <code>config.yaml</code> 文件。浏览器读取后会先列出文件，你可以逐个修改展示名；提交后服务端按顺序逐项转换并加密入库，不会在服务器写入明文 YAML 文件。每次最多 50 个文件，单个文件最大 256 KiB。失败项会保留在列表中，可修改展示名后重新提交。</p>
-          <input id="legacyYamlFiles" class="file-input-hidden" type="file" accept=".yaml,.yml,text/yaml,text/plain" multiple>
+          <input id="legacyYamlFiles" class="file-input-hidden" type="file" accept=".yaml,.yml,text/yaml,text/plain" multiple aria-hidden="true" tabindex="-1">
           <div class="actions">
             <button type="button" id="chooseLegacyYamlFiles">选择 YAML 文件</button>
             <button type="button" id="startLegacyImport" disabled>开始转换导入</button>

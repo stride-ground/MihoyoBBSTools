@@ -235,6 +235,9 @@ def test_signin_page_contains_legacy_yaml_batch_import_ui(client: TestClient):
     assert response.status_code == 200
     assert "YAML 转换导入" in response.text
     assert "legacyYamlFiles" in response.text
+    assert 'id="legacyYamlFiles"' in response.text
+    assert 'aria-hidden="true"' in response.text
+    assert 'tabindex="-1"' in response.text
     assert "legacyImportOverwrite" in response.text
     assert "legacyImportRows" in response.text
     assert "startLegacyImport" in response.text
