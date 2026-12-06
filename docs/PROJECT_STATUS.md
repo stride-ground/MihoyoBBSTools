@@ -2,8 +2,8 @@
 
 ## 当前阶段
 
-- 阶段：阶段 1 MVP、阶段 2 扫码登录核心闭环、阶段 3 邮件通知/行为审计/账号归属提示均已合入主干；阶段 4 自动调度、阶段 5 显式执行上下文/legacy 配置转换，以及阶段 5 补充的 Web UI 批量 YAML 导入已在短期分支完成并通过本地统一冒烟，等待审核与合入；真实每日调度窗口仍需合入后观察。
-- 当前开发分支：`feature/execution-context`（基于 `feature/auto-scheduler`）。
+- 阶段：阶段 1 MVP、阶段 2 扫码登录核心闭环、阶段 3 邮件通知/行为审计/账号归属提示均已合入主干；阶段 4 自动调度、阶段 5 显式执行上下文/legacy 配置转换，以及阶段 5 补充的 Web UI 批量 YAML 导入已通过 PR #17 合入远端 `master`；真实每日调度窗口仍需观察。
+- 当前工作分支：`docs/stage4-5-status`，用于记录阶段 4/5 远端合入状态；本地 `master` 已与 `origin/master` 同步到 PR #17 merge commit `ad5e7f5`。
 - 主干分支：`master`。
 - 本文件只记录仓库/人工控制状态和带时间戳的历史验证观察；CI、远端分支保护、open PR 等外部可变事实需要现场查询。
 
@@ -15,10 +15,10 @@
 - 本项目允许保留 AI 署名。
 - Git push/pull 使用 `github-yjp` SSH alias。
 - 用户已批准阶段 4 自动调度：第一波 04:30-06:00，按分钟格错开并加微扰；网络/临时失败 06:30-08:30 重试一次；明确账号问题不重试；邮件最早 08:45 后每分钟最多一封。
-- 用户已批准阶段 5 上下文重构和 legacy 配置转换工具；本阶段完成后需等待用户授权再统一冒烟测试。
-- 用户已批准在 Web UI 增加 YAML 转换按钮，支持批量导入并由服务端逐个处理；统一冒烟测试仍需等待授权。
+- 用户已批准阶段 5 上下文重构和 legacy 配置转换工具，并已授权统一冒烟测试。
+- 用户已批准在 Web UI 增加 YAML 转换按钮，支持批量导入并由服务端逐个处理；用户还授权使用桌面测试目录中的真实 YAML 做隔离转换冒烟，并授权 push/CI/远端 merge 后同步本地。
 
-## 已完成（本分支工作区）
+## 已完成（master）
 
 - 安装并链接 `ai-project-discovery`、`agents-md-authoring`、`author-drift-guard`、`ai-signature-guard` 到多个 agent 技能目录。
 - fork 已通过 SSH clone，本地仓库身份已配置。
@@ -85,6 +85,14 @@
 - 阶段 3 本地验证：failure/captcha/credential_expired/success/digest 的邮件路由、限流和文案分层由自动化测试覆盖；真实 SMTP 已发送过测试邮件、failure 事件和每日摘要。用户邮件现在只包含账号、用户可理解结果和建议操作；管理员邮件才包含模块和脱敏内部上下文。
 - 浏览器 smoke：管理员审计页可见增删改记录，当前账号对象显示为展示名；查询/登录默认折叠；非本人或创建者未知账号编辑需要二次确认，取消不会进入编辑，确认后允许编辑。
 
+远端历史观察（2026-12-06 13:10 Asia/Shanghai，可能随后变化，复检需现场查询）：
+
+- PR #17 已合入远端 `master`，merge commit 为 `ad5e7f5`；PR head 为 `5affc8c`。
+- PR #17 合并前 checks 现场观察：`test` 两个触发实例、`Analyze (python)` 和 `CodeQL` 均为 success；mergeable state 为 clean。
+- `master` 分支保护 API 现场查询结果：strict required check `test`、enforce admins、禁止 force push、禁止删除分支、要求 PR 但审批人数为 0。
+- 远端 merge 后本地已 fetch 并将 `master` 同步到 `origin/master`/`ad5e7f5`；先前误建的本地 merge/status 两个提交已按用户确认用备份分支 `backup/local-master-before-pr17-sync` 保留后纠正。
+- master push 后 workflow 现场观察：`test` 与 `Analyze (python)` success；`buildx` failure，错误为 DockerHub 登录缺少 username/password。该 workflow 在 PR #17 合并前的多次 master push 已连续失败，属于既有 DockerHub secrets/发布配置问题，不是本次代码回归证据。
+
 远端历史观察（2026-12-05，可能随后变化，复检需现场查询）：
 
 - PR #1 已合入 `master`；GitHub checks：`test` 两个触发实例均通过，CodeQL/Analyze 通过。
@@ -95,10 +103,12 @@
 - legacy runtime 内部仍使用全局 `config.config`，签到串行约束不能解除；本阶段只完成进程边界显式上下文和明文临时 YAML 消除。
 - 04:30-06:00 半开窗口最多 90 个账号分钟格；超出容量会显式标记 `slot_exhausted`，不满足更大账号规模。
 - 自动调度、新执行上下文和 Web UI 批量导入已完成本地统一冒烟；但真实每日自动调度窗口、真实凭据刷新回写、真实邮件事件投递和原生操作系统文件选择器仍未验证。4 个真实 legacy YAML 均缺少完整 SToken/stuid/mid，真实手动签到只覆盖了其中 1 个账号的国服游戏签到。
+- master push 触发的 `buildx` Docker 发布 workflow 仍因 DockerHub secrets/账号配置缺失而失败；这是既有发布配置问题，需要单独决定是配置 secrets、改 workflow 还是停用 DockerHub 发布。
 - `docs/GOVERNANCE_COVERAGE.json` 仍是未完成的机器审核骨架，不应解释为治理覆盖已完成。
 
 ## 下一步
 
-1. 清理或按用户要求保留本次冒烟临时隔离数据库/密钥，然后审核 `feature/execution-context`（包含 `feature/auto-scheduler` 基础）。
-2. 用户明确授权后 push/开 PR/合入；合并后观察至少一个真实每日调度窗口、一次真实凭据刷新回写和一次真实事件邮件投递。
-3. 后续再评估 legacy 内部彻底去全局化、原生文件选择器人工验证和云游戏 Token 辅助；二者都不应默认批准。
+1. 观察至少一个真实每日调度窗口、一次真实凭据刷新回写和一次真实事件邮件投递。
+2. 用户当次明确授权后再决定是否删除 `feature/execution-context`、`feature/auto-scheduler`、`docs/stage4-5-status` 及对应远端分支。
+3. 单独评估 buildx/DockerHub 发布配置；不要把既有 secrets 缺失误判成本次业务代码失败。
+4. 后续再评估 legacy 内部彻底去全局化、原生文件选择器人工验证和云游戏 Token 辅助；二者都不应默认批准。
